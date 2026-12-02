@@ -2,6 +2,7 @@
 $base = '/forever-one-backend/public/index.php/api/v1';
 
 $router->post("$base/auth/login", [App\Controllers\AuthController::class, 'login']);
+$router->post("$base/auth/refresh", [App\Controllers\AuthController::class, 'refresh']);
 
 $router->get("$base/products", [App\Controllers\ProductController::class, 'index']);
 $router->post("$base/products", [App\Controllers\ProductController::class, 'store']);

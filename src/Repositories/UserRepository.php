@@ -10,4 +10,12 @@ class UserRepository {
         $user = $stmt->fetch(\PDO::FETCH_ASSOC);
         return $user ?: null;
     }
+
+    public function findById(string $id): ?array {
+        $pdo = Database::connect();
+        $stmt = $pdo->prepare('SELECT * FROM users WHERE id = ?');
+        $stmt->execute([$id]);
+        $user = $stmt->fetch(\PDO::FETCH_ASSOC);
+        return $user ?: null;
+    }
 }
