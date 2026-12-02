@@ -261,14 +261,74 @@ foreach ($dormant as $key) {
 }
 // The out-of-stock product sold its last units recently.
 $salesPlan[] = ['days' => 2, 'hour' => '16:40', 'customer' => 'ennour', 'lines' => [['semoule', 4]]];
+
+// "Revenue this month" must never be 0, and its trend must read normally,
+// even when the seed runs on the 1st or the 2nd (a Sunday 1st is closed, and
+// today only gets sales from 9:00). The dashboard compares this month with
+// the SAME day range of last month (the 1st up to the same moment), so both
+// windows get at least two sales:
+// - this month: on the 1st during opening hours, or (seeding on the 1st
+//   itself) earlier today;
+// - last month: at the same point of its month as this month's sales.
+// The trend tuning below then lands the growth between +8% and +20%.
+$thisStart = strtotime(date('Y-m-01 00:00:00'));
+$prevStart = strtotime(date('Y-m-01 00:00:00', strtotime('first day of last month')));
+// Now minus one month the way MySQL counts it (DATE_SUB clamps 31 March to
+// 28/29 February; PHP's '-1 month' would give 3 March).
+$prevEnd = strtotime(date('Y-m-', $prevStart)
+    . sprintf('%02d', min((int) date('j'), (int) date('t', $prevStart)))
+    . date(' H:i:s'));
+$firstDaysAgo = (int) date('j') - 1;              // days ago of the 1st
+$saleTs = fn(array $s): int => strtotime(at($s['days'], $s['hour']));
+$countIn = function (int $from, int $to) use (&$salesPlan, $saleTs): int {
+    $n = 0;
+    foreach ($salesPlan as $s) {
+        $ts = $saleTs($s);
+        if ($ts >= $from && $ts < $to) $n++;
+    }
+    return $n;
+};
+$addSaleAt = function (int $ts) use (&$salesPlan, $sellable, $productData, $customerPool): void {
+    $lines = [];
+    $pool = $sellable;
+    shuffle($pool);
+    foreach (array_slice($pool, 0, rnd(1, 2)) as $key) {
+        $lines[] = [$key, lineQty($key)];
+    }
+    while (saleTotal($lines, $productData) > 150) {
+        $i = array_search(max(array_column($lines, 1)), array_column($lines, 1));
+        if ($lines[$i][1] <= 1) break;
+        $lines[$i][1] = max(1, min($lines[$i][1] - 1, (int) floor($lines[$i][1] * 0.7)));
+    }
+    $daysAgo = (int) round((strtotime('today') - strtotime(date('Y-m-d', $ts))) / 86400);
+    $salesPlan[] = ['days' => $daysAgo, 'hour' => date('H:i', $ts),
+        'customer' => $customerPool[array_rand($customerPool)], 'lines' => $lines];
+};
+
+for ($try = 0; $try < 10 && $countIn($thisStart, time() + 1) < 2; $try++) {
+    $addSaleAt($firstDaysAgo > 0
+        ? strtotime(date('Y-m-01 ') . hourBetween(9, 17))
+        // Seeding on the 1st: half an hour to an hour ago, never before midnight.
+        : max($thisStart, time() - 1800 - rnd(0, 1800)));
+}
+$k = 0;
+// (Guarded: at 00:00:00 on the 1st last month's window is empty.)
+while ($prevEnd > $prevStart && $k < 10 && $countIn($prevStart, $prevEnd) < 2) {
+    // Mirror this month's sales, in order, onto last month.
+    $thisMonth = array_values(array_filter(array_map($saleTs, $salesPlan),
+        fn($ts) => $ts >= $thisStart && $ts <= time()));
+    sort($thisMonth);
+    $ts = $prevStart + ($thisMonth[$k % count($thisMonth)] - $thisStart);
+    if ($ts >= $prevEnd) $ts = $prevStart + (int) (($prevEnd - $prevStart) * rnd(10, 90) / 100);
+    $addSaleAt($ts);
+    $k++;
+}
 usort($salesPlan, fn($a, $b) => [$b['days'], $b['hour']] <=> [$a['days'], $a['hour']]);
 
 // Tune the trend so "this month vs last month" (same day range, as the
 // dashboard computes it) lands between +8% and +20%: scale the quantities
-// of this month's sales until the ratio fits.
-$thisStart = strtotime(date('Y-m-01 00:00:00'));
-$prevStart = strtotime(date('Y-m-01 00:00:00', strtotime('first day of last month')));
-$prevEnd = strtotime('-1 month');
+// of this month's sales until the ratio fits ($thisStart, $prevStart and
+// $prevEnd are set above).
 $growth = function () use (&$salesPlan, $productData, $thisStart, $prevStart, $prevEnd): ?float {
     $cur = $prev = 0.0;
     foreach ($salesPlan as $s) {
@@ -455,6 +515,7 @@ $overdueBudget = 5;   // past due and unpaid
 $partialBudget = 6;   // partly paid
 $today = date('Y-m-d');
 $stats = ['paid' => 0, 'partial' => 0, 'overdue' => 0, 'open' => 0];
+$paidOnCredit = []; // [payment id, past due] of invoices paid by credit customers
 $n = 0;
 foreach ($salesPlan as $s) {
     $n++;
@@ -508,6 +569,7 @@ foreach ($salesPlan as $s) {
         $paymentStmt->execute([$paymentId, $tenantId, $id, null, $total,
             $terms === 0 ? 'cash' : (rnd(0, 1) ? 'bank_transfer' : 'check'), $paidAt]);
         $audit[] = ['record_payment', 'payment', $paymentId, $paidAt, ['amount' => $total], 'sales'];
+        if ($terms > 0) $paidOnCredit[] = [$paymentId, $pastDue];
     } elseif ($mode === 'partial') {
         $paidAt = plusDays($createdAt, min(3, $s['days']));
         $amount = money($total * rnd(30, 60) / 100);
@@ -516,6 +578,26 @@ foreach ($salesPlan as $s) {
         $audit[] = ['record_payment', 'payment', $paymentId, $paidAt, ['amount' => $amount], 'admin'];
     }
 }
+// A healthy shop: more to collect than to pay (positive net position on
+// Home), whatever the date and the random draws. If it is not, the most
+// recent invoices paid by credit customers are left unpaid instead (not yet
+// due, or overdue for older ones), until the net is comfortably positive.
+$net = function () use ($pdo, $t): float {
+    $receivable = (float) $pdo->query("SELECT COALESCE(SUM(s.total),0) - COALESCE((SELECT SUM(p.amount) FROM payments p
+        JOIN sales s2 ON s2.id = p.sale_id WHERE s2.tenant_id=$t),0) FROM sales s WHERE s.tenant_id=$t")->fetchColumn();
+    $payable = (float) $pdo->query("SELECT COALESCE(SUM(pu.total),0) - COALESCE((SELECT SUM(p.amount) FROM payments p
+        JOIN purchases pu2 ON pu2.id = p.purchase_id WHERE pu2.tenant_id=$t),0) FROM purchases pu WHERE pu.tenant_id=$t")->fetchColumn();
+    return $receivable - $payable;
+};
+$unpay = $pdo->prepare('DELETE FROM payments WHERE id = ?');
+while ($net() < 100 && $paidOnCredit) {
+    [$paymentId, $pastDue] = array_pop($paidOnCredit);
+    $unpay->execute([$paymentId]);
+    $audit = array_values(array_filter($audit, fn($a) => $a[2] !== $paymentId));
+    $stats['paid']--;
+    $stats[$pastDue ? 'overdue' : 'open']++;
+}
+
 echo "Sales: " . count($salesPlan) . " (paid {$stats['paid']}, partial {$stats['partial']}, "
    . "overdue {$stats['overdue']}, not yet due {$stats['open']})\n";
 
