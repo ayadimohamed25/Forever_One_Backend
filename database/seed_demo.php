@@ -359,6 +359,53 @@ for ($try = 0; $try < 12; $try++) {
 }
 $plannedGrowth = $growth();
 
+// Home's chart compares the last 7 / 30 days with the 7 / 30 days before
+// (dashed line). A shop that grows steadily sells a little more in each
+// window than in the one before: the older window must land at 80-92% of
+// the recent one (a +9..25% rise, never a fall, never a doubling). Only
+// the older window's sales change, and never those the month tuning above
+// just set (this month, and last month's same day range), so the month
+// figure keeps its value. Runs before the opening stock is worked out, so
+// stock still adds up.
+$windowTotal = function (int $from, int $to) use (&$salesPlan, $productData): float {
+    $t = 0.0;
+    foreach ($salesPlan as $s) {
+        if ($s['days'] >= $from && $s['days'] <= $to) $t += saleTotal($s['lines'], $productData);
+    }
+    return $t;
+};
+$tuned = function (array $s) use ($thisStart, $prevStart, $prevEnd): bool {
+    $ts = strtotime(at($s['days'], $s['hour']));
+    return $ts >= $thisStart || ($ts >= $prevStart && $ts < $prevEnd);
+};
+for ($guard = 0; $guard < 3000; $guard++) {
+    $w = null; $dir = 0;
+    foreach ([30, 7] as $size) {
+        $ratio = $windowTotal($size, 2 * $size - 1) / max(1.0, $windowTotal(0, $size - 1));
+        if ($ratio > 0.92) { $w = $size; $dir = -1; break; }
+        if ($ratio < 0.80) { $w = $size; $dir = 1; break; }
+    }
+    if ($w === null) break;
+    // Too high: the biggest line loses ~20%. Too low: the smallest ticket
+    // gains a unit on its first line (tickets stay under ~200 DT).
+    $best = null;
+    foreach ($salesPlan as $i => $s) {
+        if ($s['days'] < $w || $s['days'] > 2 * $w - 1 || $tuned($s)) continue;
+        if ($dir < 0) {
+            foreach ($s['lines'] as $j => [$key, $qty]) {
+                if ($qty > 1 && ($best === null || $qty > $best[2])) $best = [$i, $j, $qty];
+            }
+        } else {
+            $total = saleTotal($s['lines'], $productData);
+            if ($total < 190 && ($best === null || $total < $best[2])) $best = [$i, 0, $total];
+        }
+    }
+    if ($best === null) break;
+    [$i, $j] = $best;
+    $qty = $salesPlan[$i]['lines'][$j][1];
+    $salesPlan[$i]['lines'][$j][1] = $dir < 0 ? max(1, (int) floor($qty * 0.8)) : $qty + 1;
+}
+
 // ───────────────────────── 5. The purchases plan ─────────────────────────
 // [days ago, supplier, [[product, qty]...], status, delivery, payment]
 // delivery: on_time | late (received after the expected date) | pending
