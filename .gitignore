@@ -4,3 +4,6 @@
 /uploads/*.jpg
 output*.txt
 /storage/fonts/
+
+# AI request log (local only, never committed)
+/storage/ai.log
