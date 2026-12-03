@@ -49,6 +49,13 @@ class ProductController extends BaseController {
             return;
         }
 
+        if (trim((string) ($data['sku'] ?? '')) !== ''
+            && (new ProductRepository())->skuTaken($claims['tenant_id'], $data['sku'])) {
+            http_response_code(409);
+            echo json_encode(['error' => 'SKU_TAKEN']);
+            return;
+        }
+
         $product = (new ProductRepository())->create($claims['tenant_id'], $data);
         AuditService::log($claims['tenant_id'], $claims['user_id'], 'create_product', 'product', $product['id'], ['name' => $data['name']]);
 
@@ -71,6 +78,13 @@ class ProductController extends BaseController {
         if (!$repo->findById($claims['tenant_id'], $data['id'])) {
             http_response_code(404);
             echo json_encode(['error' => 'NOT_FOUND']);
+            return;
+        }
+
+        if (trim((string) ($data['sku'] ?? '')) !== ''
+            && $repo->skuTaken($claims['tenant_id'], $data['sku'], $data['id'])) {
+            http_response_code(409);
+            echo json_encode(['error' => 'SKU_TAKEN']);
             return;
         }
 

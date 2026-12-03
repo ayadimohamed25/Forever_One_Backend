@@ -2,6 +2,7 @@
 namespace App\Repositories;
 use App\Config\Database;
 use App\Core\Uuid;
+use App\Services\NumberService;
 
 class SaleRepository {
     public function findAllByTenant(string $tenantId, ?string $search = null): array {
@@ -14,8 +15,9 @@ class SaleRepository {
         $params = [$tenantId];
 
         if ($search !== null && trim($search) !== '') {
-            $sql .= ' AND (c.name LIKE ? OR s.reference LIKE ?)';
+            $sql .= ' AND (c.name LIKE ? OR s.reference LIKE ? OR s.number LIKE ?)';
             $like = '%' . trim($search) . '%';
+            $params[] = $like;
             $params[] = $like;
             $params[] = $like;
         }
@@ -99,14 +101,17 @@ class SaleRepository {
                 }
             }
 
+            // Next invoice number, locked until this transaction commits.
+            $number = NumberService::next($pdo, $tenantId, 'sale');
+
             $stmt = $pdo->prepare(
                 'INSERT INTO sales
-                 (id, tenant_id, customer_id, warehouse_id, reference, due_date,
+                 (id, tenant_id, customer_id, warehouse_id, number, reference, due_date,
                   subtotal_ht, total_vat, total, status, notes)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
             );
             $stmt->execute([
-                $saleId, $tenantId, $data['customer_id'], $data['warehouse_id'],
+                $saleId, $tenantId, $data['customer_id'], $data['warehouse_id'], $number,
                 $data['reference'] ?? null,
                 $dueDate,
                 round($subtotalHt, 3),
@@ -143,6 +148,7 @@ class SaleRepository {
 
             return [
                 'id' => $saleId,
+                'number' => $number,
                 'subtotal_ht' => round($subtotalHt, 3),
                 'total_vat' => round($totalVat, 3),
                 'total' => round($total, 3),

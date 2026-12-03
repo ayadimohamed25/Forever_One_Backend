@@ -57,7 +57,7 @@ class CustomerRepository {
     public function salesHistory(string $tenantId, string $customerId, int $limit = 20): array {
         $pdo = Database::connect();
         $stmt = $pdo->prepare(
-            "SELECT s.id, s.reference, s.total, s.status, s.created_at, s.due_date,
+            "SELECT s.id, s.number, s.reference, s.total, s.status, s.created_at, s.due_date,
                     COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid
              FROM sales s
              WHERE s.tenant_id = ? AND s.customer_id = ?

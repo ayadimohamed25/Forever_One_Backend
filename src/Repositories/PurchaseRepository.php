@@ -2,6 +2,7 @@
 namespace App\Repositories;
 use App\Config\Database;
 use App\Core\Uuid;
+use App\Services\NumberService;
 
 class PurchaseRepository {
        public function findAllByTenant(string $tenantId, ?string $search = null): array {
@@ -14,7 +15,8 @@ class PurchaseRepository {
         $params = [$tenantId];
 
         if ($search !== null && trim($search) !== '') {
-            $sql .= ' AND (s.name LIKE ? OR p.reference LIKE ?)';
+            $sql .= ' AND (s.name LIKE ? OR p.reference LIKE ? OR p.number LIKE ?)';
+            $params[] = '%' . trim($search) . '%';
             $like = '%' . trim($search) . '%';
             $params[] = $like;
             $params[] = $like;
@@ -71,14 +73,17 @@ class PurchaseRepository {
             $receivedDate = $data['received_date']
                 ?? ($status === 'received' ? date('Y-m-d') : null);
 
+            // Next order number, locked until this transaction commits.
+            $number = NumberService::next($pdo, $tenantId, 'purchase');
+
             $stmt = $pdo->prepare(
                 'INSERT INTO purchases
-                 (id, tenant_id, supplier_id, warehouse_id, reference,
+                 (id, tenant_id, supplier_id, warehouse_id, number, reference,
                   expected_date, received_date, subtotal_ht, total_vat, total, status, notes)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
             );
             $stmt->execute([
-                $purchaseId, $tenantId, $data['supplier_id'], $data['warehouse_id'],
+                $purchaseId, $tenantId, $data['supplier_id'], $data['warehouse_id'], $number,
                 $data['reference'] ?? null,
                 $expectedDate,
                 $receivedDate,
@@ -119,6 +124,7 @@ class PurchaseRepository {
 
             return [
                 'id' => $purchaseId,
+                'number' => $number,
                 'subtotal_ht' => round($subtotalHt, 3),
                 'total_vat' => round($totalVat, 3),
                 'total' => round($total, 3),

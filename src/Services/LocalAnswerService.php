@@ -9,9 +9,9 @@ use App\Repositories\SupplierRepository;
 /// Answers a few common questions straight from the database when the AI
 /// service is unavailable.
 ///
-/// Deliberately narrow: three intents it can answer exactly, and null for
-/// everything else. A confident wrong answer would be worse than telling the
-/// user the assistant is unavailable.
+/// Three intents it can answer exactly; any other question gets the business
+/// overview with a line saying it is a summary, so the user is never left
+/// with an error message.
 class LocalAnswerService {
     private const INTENT_DEBTS = 'debts';
     private const INTENT_STOCK = 'stock';
@@ -27,6 +27,8 @@ class LocalAnswerService {
         ],
         self::INTENT_STOCK => [
             'stock', 'stocks', 'restock', 'reorder', 'shortage', 'threshold', 'low',
+            'running', 'run', 'runs', 'risk', 'risks', 'empty', 'inventory', 'order',
+            'epuisement', 'risque', 'risquent', 'inventaire', 'manquer',
             'rupture', 'ruptures', 'seuil', 'seuils', 'reappro', 'manque',
             'epuise', 'epuises', 'commander',
         ],
@@ -39,13 +41,18 @@ class LocalAnswerService {
         ],
     ];
 
-    /// Returns a ready-to-display markdown answer, or null when the question
-    /// isn't one of the three this service can answer honestly.
-    public function answer(string $tenantId, string $question, string $locale = 'en'): ?string {
-        $intent = $this->detect($question);
-        if ($intent === null) return null;
-
+    /// Returns a ready-to-display markdown answer.
+    public function answer(string $tenantId, string $question, string $locale = 'en'): string {
         $fr = $locale === 'fr';
+        $intent = $this->detect($question);
+        if ($intent === null) {
+            $lead = $fr
+                ? "Je ne peux pas répondre précisément à cette question pour le moment. Voici un résumé de votre activité :"
+                : "I can't answer that exact question right now. Here is a summary of your business:";
+            return $lead . "
+
+" . $this->activity($tenantId, $fr);
+        }
 
                 $body = match ($intent) {
             self::INTENT_DEBTS => $this->debts($tenantId, $fr),

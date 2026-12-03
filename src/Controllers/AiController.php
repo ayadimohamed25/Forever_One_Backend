@@ -34,20 +34,12 @@ class AiController extends BaseController {
         $source = 'ai';
 
         if (!$result['ok']) {
-                       // Any transient failure — quota, timeout, busy or retired model —
-            // can still be answered from our own data. A bad key or a blocked
-            // prompt cannot, so those keep showing the banner.
-            $transient = ['AI_QUOTA', 'AI_NETWORK', 'AI_UNAVAILABLE', 'AI_MODEL_NOT_FOUND'];
-            $local = in_array($result['code'], $transient, true)
-                ? (new LocalAnswerService())->answer($claims['tenant_id'], $question, $locale)
-                : null;
-            if ($local === null) {
-                http_response_code(503);
-                echo json_encode(['error' => $result['code']]);
-                return;
-            }
-
-            $result = ['ok' => true, 'text' => $local];
+            // Whatever went wrong (quota, busy model, network, key), the user
+            // still gets an answer built from their own data, never an error.
+            $result = [
+                'ok' => true,
+                'text' => (new LocalAnswerService())->answer($claims['tenant_id'], $question, $locale),
+            ];
             $source = 'local';
         }
 

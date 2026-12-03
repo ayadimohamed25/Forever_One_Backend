@@ -7,10 +7,13 @@ namespace App\Services;
 class GeminiService {
     /// Tried in order after the configured one. A retired model answers 404,
     /// which used to look exactly like "the service is down".
-     private const FALLBACK_MODELS = [
-        'gemini-3.6-flash',
-        'gemini-flash-latest',
-        'gemini-pro-latest',
+    /// Checked 2026-12-03 against the models our key lists: 3.8 Flash is the
+    /// newest Flash (busy at times, 503), 3.5 Flash-Lite and 3 Flash preview
+    /// answer on the free tier. The Pro models have a free quota of 0.
+    private const FALLBACK_MODELS = [
+        'gemini-3.8-flash',
+        'gemini-3.5-flash-lite',
+        'gemini-3-flash-preview',
     ];
 
     private string $apiKey;
@@ -22,7 +25,6 @@ class GeminiService {
     }
 
     /// ['ok' => true, 'text' => …] or ['ok' => false, 'code' => …, 'detail' => …]
-        /// ['ok' => true, 'text' => …] or ['ok' => false, 'code' => …, 'detail' => …]
     public function ask(string $systemContext, string $question): array {
         if ($this->apiKey === '') {
             return $this->failure('AI_NO_KEY', 'GEMINI_API_KEY is empty in .env');
@@ -30,17 +32,20 @@ class GeminiService {
 
         $models = array_values(array_unique(array_merge([$this->model], self::FALLBACK_MODELS)));
         $last = null;
+        $started = microtime(true);
 
         foreach ($models as $model) {
+            // Past 40 s, the local answer is better than more waiting.
+            if (microtime(true) - $started > 40) break;
             $result = $this->call($model, $systemContext, $question);
             if ($result['ok']) return $result;
 
             // Keep the real reason: the first failure is the one that matters.
             $last ??= $result;
 
-            // A retired or busy model is worth another candidate; a bad key,
-            // a quota or a blocked prompt will not improve by retrying.
-            if (!in_array($result['code'], ['AI_MODEL_NOT_FOUND', 'AI_UNAVAILABLE'], true)) {
+            // A retired, busy or out-of-quota model is worth another candidate
+            // (quotas are per model); a bad key or a blocked prompt is not.
+            if (!in_array($result['code'], ['AI_MODEL_NOT_FOUND', 'AI_UNAVAILABLE', 'AI_QUOTA', 'AI_NETWORK'], true)) {
                 break;
             }
         }
@@ -101,7 +106,7 @@ class GeminiService {
             CURLOPT_POST => true,
             CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
             CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_TIMEOUT => 60,
+            CURLOPT_TIMEOUT => 25,
             CURLOPT_CONNECTTIMEOUT => 15,
         ]);
 

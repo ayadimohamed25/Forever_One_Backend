@@ -61,7 +61,7 @@ class SupplierRepository {
     public function purchaseHistory(string $tenantId, string $supplierId, int $limit = 20): array {
         $pdo = Database::connect();
         $stmt = $pdo->prepare(
-            "SELECT p.id, p.reference, p.total, p.status, p.created_at,
+            "SELECT p.id, p.number, p.reference, p.total, p.status, p.created_at,
                     p.expected_date, p.received_date,
                     COALESCE((SELECT SUM(pay.amount) FROM payments pay WHERE pay.purchase_id = p.id), 0) AS paid
              FROM purchases p
