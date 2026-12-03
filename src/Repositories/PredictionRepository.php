@@ -46,6 +46,11 @@ class PredictionRepository {
             } elseif ($daysOfCoverage !== null && $daysOfCoverage <= 7) {
                 $urgency = 'warning';
             }
+            // An OK product needs no order yet: suggesting one ("to order
+            // +119" next to "OK") contradicted the status.
+            if ($urgency === 'ok') {
+                $suggestedOrder = 0;
+            }
 
             $results[] = [
                 'product_id' => $p['id'],

@@ -23,7 +23,7 @@ class ReportController extends BaseController {
 
         // Paid amount included so the report can show paid / unpaid status.
         $stmt = $pdo->prepare(
-            "SELECT s.total, s.created_at, c.name AS customer_name,
+            "SELECT s.total, s.created_at, s.due_date, c.name AS customer_name,
                     COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid
              FROM sales s JOIN customers c ON c.id = s.customer_id
              WHERE s.tenant_id = ? ORDER BY s.created_at DESC LIMIT 15"

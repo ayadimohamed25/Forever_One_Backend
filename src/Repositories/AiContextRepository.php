@@ -224,7 +224,8 @@ class AiContextRepository {
     }
 
     private function dt(float $value): string {
-        return number_format($value, 2, '.', '') . ' DT';
+        // Same format as the app: 1 715.57 DT (non-breaking spaces).
+        return number_format($value, 2, '.', "\u{00A0}") . "\u{00A0}DT";
     }
 
     private function day(?string $value): string {

@@ -301,11 +301,15 @@ class DashboardRepository {
 
     private function recentActivity(\PDO $pdo, string $tenantId): array {
         $stmt = $pdo->prepare(
-            "SELECT 'sale' AS kind, s.id, c.name AS label, s.total AS amount, s.created_at
+            "SELECT 'sale' AS kind, s.id, c.name AS label, s.total AS amount, s.created_at,
+                    COALESCE((SELECT SUM(pa.amount) FROM payments pa WHERE pa.sale_id = s.id), 0) AS paid,
+                    s.due_date, NULL AS purchase_status, NULL AS expected_date
              FROM sales s JOIN customers c ON c.id = s.customer_id
              WHERE s.tenant_id = ?
              UNION ALL
-             SELECT 'purchase' AS kind, p.id, su.name AS label, p.total AS amount, p.created_at
+             SELECT 'purchase' AS kind, p.id, su.name AS label, p.total AS amount, p.created_at,
+                    COALESCE((SELECT SUM(pa.amount) FROM payments pa WHERE pa.purchase_id = p.id), 0) AS paid,
+                    NULL AS due_date, p.status AS purchase_status, p.expected_date
              FROM purchases p JOIN suppliers su ON su.id = p.supplier_id
              WHERE p.tenant_id = ?
              ORDER BY created_at DESC
@@ -319,6 +323,24 @@ class DashboardRepository {
             'label' => $r['label'],
             'amount' => round((float) $r['amount'], 2),
             'created_at' => $r['created_at'],
+            // What was paid and the dates, so Home shows the same pill as the
+            // lists: a sale's payment status (Paid, Partially paid, Unpaid,
+            // Overdue); a purchase's status is computed by the app from
+            // status / paid / expected_date, like the Purchases list.
+            'paid' => round((float) $r['paid'], 2),
+            'due_date' => $r['due_date'],
+            'status' => $r['purchase_status'],
+            'expected_date' => $r['expected_date'],
+            'payment_status' => $r['kind'] === 'sale'
+                ? $this->paymentStatus((float) $r['amount'], (float) $r['paid'], $r['due_date'])
+                : null,
         ], $stmt->fetchAll(\PDO::FETCH_ASSOC));
+    }
+
+    /** paid, partially_paid, unpaid or overdue (the rule of the Sales list). */
+    private function paymentStatus(float $total, float $paid, ?string $dueDate): string {
+        if ($total - $paid <= 0.009) return 'paid';
+        if ($dueDate !== null && $dueDate !== '' && substr($dueDate, 0, 10) < date('Y-m-d')) return 'overdue';
+        return $paid > 0.009 ? 'partially_paid' : 'unpaid';
     }
 }
