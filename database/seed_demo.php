@@ -683,6 +683,17 @@ for ($d = 0; $d <= 5; $d++) {
         $entries[] = ['login', 'user', $who[$role], $when, null, $role];
     }
 }
+// Everyone has signed in at least once (random mornings can skip a user):
+// the Users screen shows "Last login" from the same entries.
+foreach (['admin' => '08', 'sales' => '08', 'stock' => '07'] as $role => $h) {
+    $hasLogin = false;
+    foreach ($entries as $e) {
+        if ($e[0] === 'login' && $e[5] === $role) { $hasLogin = true; break; }
+    }
+    if (!$hasLogin) {
+        $entries[] = ['login', 'user', $who[$role], at(1, sprintf('%s:%02d', $h, rnd(10, 55))), null, $role];
+    }
+}
 $entries[] = ['stock_movement', 'stock_movement', null, at(2, '17:30'), ['type' => 'out', 'quantity' => 1], 'stock'];
 $entries[] = ['update_customer', 'customer', $customers['golfe'], at(3, '11:20'), ['name' => $customerData['golfe'][0]], 'sales'];
 $entries[] = ['generate_report', 'report', null, at(1, '18:05'), ['type' => 'director'], 'admin'];
@@ -697,6 +708,14 @@ foreach ($entries as [$action, $type, $entityId, $when, $details, $role]) {
         $details ? json_encode($details, JSON_UNESCAPED_UNICODE) : null, $when]);
 }
 echo 'Audit entries: ' . count($entries) . "\n";
+
+// Last login of each user = their latest sign-in in the audit log.
+$pdo->exec(
+    "UPDATE users u SET last_login_at = (
+         SELECT MAX(a.created_at) FROM audit_logs a
+         WHERE a.user_id = u.id AND a.action = 'login')
+     WHERE u.tenant_id = $t"
+);
 
 $pdo->commit();
 
