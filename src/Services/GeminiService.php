@@ -7,14 +7,20 @@ namespace App\Services;
 class GeminiService {
     /// Tried in order after the configured one. A retired model answers 404,
     /// which used to look exactly like "the service is down".
-    /// Checked 2026-12-03 against the models our key lists: 3.8 Flash is the
-    /// newest Flash (busy at times, 503), 3.5 Flash-Lite and 3 Flash preview
-    /// answer on the free tier. The Pro models have a free quota of 0.
+    /// Tested 2026-12-15 with curl and the real data context: 3.1 Flash-Lite
+    /// answers in about 1.2 s with a clean answer; 3 Flash preview "thinks" for
+    /// 9 s by default (2 s with minimal thinking, but its answers add unrelated
+    /// disclaimers), 3.5 Flash-Lite is the slow last resort. gemini-3.8 / 3.7 / 3.6 / 3.5 Flash accept the request and
+    /// then hang for 30 s+ (that was the "AI timed out"); 2.5 models are gone
+    /// (404); the Pro models have a free quota of 0.
     private const FALLBACK_MODELS = [
-        'gemini-3.8-flash',
-        'gemini-3.5-flash-lite',
+        'gemini-3.1-flash-lite',
         'gemini-3-flash-preview',
+        'gemini-3.5-flash-lite',
     ];
+
+    /// Total time spent on Gemini before the local answer takes over.
+    private const BUDGET_SECONDS = 10.0;
 
     private string $apiKey;
     private string $model;
@@ -35,9 +41,10 @@ class GeminiService {
         $started = microtime(true);
 
         foreach ($models as $model) {
-            // Past 40 s, the local answer is better than more waiting.
-            if (microtime(true) - $started > 40) break;
-            $result = $this->call($model, $systemContext, $question);
+            // Past the budget, the local answer is better than more waiting.
+            $left = self::BUDGET_SECONDS - (microtime(true) - $started);
+            if ($left < 1.5) break;
+            $result = $this->call($model, $systemContext, $question, $left);
             if ($result['ok']) return $result;
 
             // Keep the real reason: the first failure is the one that matters.
@@ -88,7 +95,7 @@ class GeminiService {
         return $out;
     }
 
-    private function call(string $model, string $context, string $question): array {
+    private function call(string $model, string $context, string $question, float $timeout = 25.0): array {
         $url = 'https://generativelanguage.googleapis.com/v1beta/models/'
             . rawurlencode($model) . ':generateContent?key=' . urlencode($this->apiKey);
 
@@ -99,6 +106,10 @@ class GeminiService {
             // Low temperature: factual answers grounded in the data.
             'generationConfig' => ['temperature' => 0.2],
         ];
+        // Gemini 3 Flash spends seconds "thinking" by default: keep it short.
+        if ($model === 'gemini-3-flash-preview') {
+            $payload['generationConfig']['thinkingConfig'] = ['thinkingLevel' => 'minimal'];
+        }
 
         $ch = curl_init($url);
         curl_setopt_array($ch, [
@@ -106,8 +117,8 @@ class GeminiService {
             CURLOPT_POST => true,
             CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
             CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_TIMEOUT => 25,
-            CURLOPT_CONNECTTIMEOUT => 15,
+            CURLOPT_TIMEOUT_MS => (int) ($timeout * 1000),
+            CURLOPT_CONNECTTIMEOUT_MS => (int) min(4000, $timeout * 1000),
         ]);
 
         $response = curl_exec($ch);
