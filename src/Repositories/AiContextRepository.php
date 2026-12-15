@@ -55,9 +55,24 @@ class AiContextRepository {
             }
         }
 
+        // Revenue this month vs the same day range last month (same rule as the dashboard).
+        $pdo = \App\Config\Database::connect();
+        $q = function (string $where) use ($pdo, $tenantId): array {
+            $st = $pdo->prepare("SELECT COALESCE(SUM(total),0), COUNT(*) FROM sales WHERE tenant_id = ? AND $where");
+            $st->execute([$tenantId]);
+            $r = $st->fetch(\PDO::FETCH_NUM);
+            return [(float) $r[0], (int) $r[1]];
+        };
+        [$revNow, $cntNow] = $q("created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')");
+        [$revPrev, $cntPrev] = $q("created_at >= DATE_FORMAT(DATE_SUB(NOW(), INTERVAL 1 MONTH), '%Y-%m-01') AND created_at < DATE_SUB(NOW(), INTERVAL 1 MONTH)");
+        $change = $revPrev > 0 ? sprintf('%+.1f%%', ($revNow - $revPrev) / $revPrev * 100) : ($fr ? 'n/a' : 'n/a');
+
         $none = $fr ? 'aucun' : 'none';
         $out[] = '';
         $out[] = $fr ? 'SYNTHÈSE :' : 'SUMMARY:';
+        $out[] = ($fr ? "- Chiffre d'affaires du mois : " : '- Revenue this month: ') . $this->dt($revNow)
+            . ($fr ? " ($cntNow ventes ; mois dernier sur la même période : " : " ($cntNow sales; last month same period: ")
+            . $this->dt($revPrev) . ", $cntPrev " . ($fr ? 'ventes ; variation ' : 'sales; change ') . $change . ')';
         $out[] = ($fr ? '- Créances clients totales : ' : '- Total customer receivables: ') . $this->dt($receivables);
         $out[] = ($fr ? '- Clients qui doivent de l\'argent : ' : '- Customers who owe money: ')
             . ($owingCustomers ? implode(', ', $owingCustomers) : $none);
