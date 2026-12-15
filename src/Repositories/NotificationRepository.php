@@ -32,7 +32,7 @@ class NotificationRepository {
 
         if (in_array('overdue_payment', $allowed, true)) {
             $stmt = $pdo->prepare(
-                "SELECT s.id, c.name AS customer_name, s.total, s.due_date,
+                "SELECT s.id, c.id AS customer_id, c.name AS customer_name, s.total, s.due_date,
                         DATEDIFF(CURDATE(), s.due_date) AS days_overdue,
                         COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid
                  FROM sales s
@@ -43,17 +43,28 @@ class NotificationRepository {
                  ORDER BY days_overdue DESC"
             );
             $stmt->execute([$tenantId]);
+            // One alert per customer: how many invoices are late, what is
+            // still owed on them, and how late the oldest one is.
+            $byCustomer = [];
             foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $s) {
-                $items[] = [
+                $id = $s['customer_id'];
+                $byCustomer[$id] ??= [
                     'type' => 'overdue_payment',
                     'severity' => 'critical',
-                    'entity' => 'sale',
-                    'entity_id' => $s['id'],
+                    'entity' => 'customer',
+                    'entity_id' => $id,
                     'title' => $s['customer_name'],
-                    'value' => round((float) $s['total'] - (float) $s['paid'], 2),
-                    'days' => (int) $s['days_overdue'],
+                    'value' => 0.0,
+                    'days' => 0,
+                    'invoices' => 0,
                 ];
+                $byCustomer[$id]['value'] = round(
+                    $byCustomer[$id]['value'] + (float) $s['total'] - (float) $s['paid'], 2);
+                $byCustomer[$id]['days'] = max($byCustomer[$id]['days'], (int) $s['days_overdue']);
+                $byCustomer[$id]['invoices']++;
             }
+            usort($byCustomer, fn($a, $b) => $b['days'] <=> $a['days']);
+            foreach ($byCustomer as $alert) $items[] = $alert;
         }
 
         if (in_array('credit_exceeded', $allowed, true)) {

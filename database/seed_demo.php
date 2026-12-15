@@ -92,7 +92,7 @@ $categoryData = [
     'epicerie'  => ['Épicerie sèche', 'Huiles, semoules, pâtes et conserves', '#D97706'],
     'frais'     => ['Produits frais', 'Lait, yaourts et dérivés', '#16A34A'],
     'hygiene'   => ['Hygiène', 'Savons et papiers', '#667085'],
-    'emballage' => ['Emballage', 'Sacs, barquettes et cartons', '#101828'],
+    'emballage' => ['Emballage', 'Sacs, barquettes et cartons', '#7C3AED'],
 ];
 $categories = [];
 $stmt = $pdo->prepare('INSERT INTO categories (id, tenant_id, name, description, color) VALUES (?, ?, ?, ?, ?)');
@@ -170,7 +170,7 @@ foreach ($customerData as $key => $c) {
 $productData = [
     'cafe'    => ['Café moulu Bondin 500 g',           'boissons',  'cafe',    8.20, 12.50, 13, 'paquet', 'carton', 12, 20,  48, 'active'],
     'the'     => ['Thé vert Sultan 250 g',             'boissons',  'cafe',    4.10,  6.90, 13, 'boîte',  'carton', 24, 25,  60, 'active'],
-    'eau'     => ['Eau minérale Safia 1.5 L (pack 6)', 'boissons',  'sotupro', 3.60,  5.40, 19, 'pack',   'palette',60, 30,  12, 'low'],
+    'eau'     => ['Eau minérale Safia 1.5 L (pack 6)', 'boissons',  'sotupro', 3.60,  5.40, 19, 'pack',   'palette',60, 30,  45, 'active'],
     'jus'     => ['Jus d\'orange Délice 1 L',          'boissons',  'danone',  2.40,  3.50, 19, 'brique', 'carton', 12, 15,  44, 'active'],
     'huile'   => ['Huile d\'olive extra vierge 5 L',   'epicerie',  'sotupro',62.00, 89.00, 19, 'bidon',  'carton',  4, 10,  22, 'active'],
     'semoule' => ['Semoule fine 5 kg',                 'epicerie',  'sotupro', 9.50, 13.80,  7, 'sac',    'palette',20, 15,   0, 'out'],
@@ -180,7 +180,7 @@ $productData = [
     'harissa' => ['Harissa du Cap Bon 380 g',          'epicerie',  'sotupro', 2.10,  3.20, 19, 'boîte',  'carton', 24, 15,  38, 'active'],
     'thon'    => ['Thon à l\'huile d\'olive 160 g',    'epicerie',  'sotupro', 3.90,  5.60, 19, 'boîte',  'carton', 48, 10,  36, 'dormant'],
     'lait'    => ['Lait demi-écrémé 1 L',              'frais',     'danone',  1.35,  1.75,  7, 'brique', 'pack',    6, 40,  96, 'active'],
-    'yaourt'  => ['Yaourt nature (pack 8)',            'frais',     'danone',  3.80,  5.20,  7, 'pack',   'carton',  6, 15,  11, 'low'],
+    'yaourt'  => ['Yaourt nature (pack 8)',            'frais',     'danone',  3.80,  5.20,  7, 'pack',   'carton',  6, 15,  22, 'active'],
     'savon'   => ['Savon liquide 5 L',                 'hygiene',   'emball', 14.50, 21.00, 19, 'bidon',  'carton',  4,  8,  16, 'active'],
     'essuie'  => ['Papier essuie-tout (pack 6)',       'hygiene',   'emball',  6.70,  9.90, 19, 'pack',   'carton',  8, 12,  30, 'dormant'],
     'sacs'    => ['Sacs kraft 1 kg (x100)',            'emballage', 'emball', 11.00, 16.50, 19, 'carton', 'palette',30, 15,  41, 'active'],
@@ -558,11 +558,16 @@ $saleLineStmt = $pdo->prepare(
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
 );
 
-$overdueBudget = 5;   // past due and unpaid
-$partialBudget = 6;   // partly paid
+// A healthy shop, built on one rule: customers pay their OLDEST invoices
+// first. So for each credit customer the unpaid invoices are the newest ones
+// (a "tail"), never a gap in the middle. Exactly three customers are late
+// (one overdue invoice each); three others have a partly paid invoice, always
+// the oldest unpaid one. Everything else is paid or not yet due.
+$overdueCustomers = ['majestic', 'golfe', 'ali'];
+$partialCustomers = ['oliviers', 'bahja', 'ennour'];
 $today = date('Y-m-d');
 $stats = ['paid' => 0, 'partial' => 0, 'overdue' => 0, 'open' => 0];
-$paidOnCredit = []; // [payment id, past due] of invoices paid by credit customers
+$invoices = []; // customer key => [[id, total, createdAt, due, daysAgo], ...] in date order
 $n = 0;
 foreach ($salesPlan as $s) {
     $n++;
@@ -590,45 +595,62 @@ foreach ($salesPlan as $s) {
         $moveStmt->execute([uuid(), $tenantId, $products[$key], $warehouses['principal'],
             'out', $qty, "Sale $id", $createdAt]);
     }
-
-    // How this invoice was paid.
-    $pastDue = $due === null || $due < $today;
-    $roll = rnd(1, 100);
-    if ($terms === 0) {
-        $mode = 'paid'; // walk-in customer pays at the counter
-    } elseif ($pastDue && $overdueBudget > 0 && $roll <= 30 && $s['customer'] !== 'oliviers') {
-        $mode = 'overdue';
-        $overdueBudget--;
-    } elseif ($partialBudget > 0 && $roll > 82) {
-        $mode = 'partial';
-        $partialBudget--;
-    } elseif (!$pastDue && $roll <= 45) {
-        $mode = 'open'; // not due yet, not paid yet: normal
-    } else {
-        $mode = 'paid';
-    }
-    $stats[$mode]++;
     $audit[] = ['create_sale', 'sale', $id, $createdAt, ['total' => $total], 'sales'];
 
-    if ($mode === 'paid') {
-        $paidAt = $terms === 0 ? $createdAt : plusDays($createdAt, min(rnd(2, max(2, $terms)), max(0, $s['days'])));
+    if ($terms === 0) {
+        // Walk-in customer pays at the counter.
         $paymentId = uuid();
-        $paymentStmt->execute([$paymentId, $tenantId, $id, null, $total,
-            $terms === 0 ? 'cash' : (rnd(0, 1) ? 'bank_transfer' : 'check'), $paidAt]);
-        $audit[] = ['record_payment', 'payment', $paymentId, $paidAt, ['amount' => $total], 'sales'];
-        if ($terms > 0) $paidOnCredit[] = [$paymentId, $pastDue];
-    } elseif ($mode === 'partial') {
-        $paidAt = plusDays($createdAt, min(3, $s['days']));
-        $amount = money($total * rnd(30, 60) / 100);
-        $paymentId = uuid();
-        $paymentStmt->execute([$paymentId, $tenantId, $id, null, $amount, 'check', $paidAt]);
-        $audit[] = ['record_payment', 'payment', $paymentId, $paidAt, ['amount' => $amount], 'admin'];
+        $paymentStmt->execute([$paymentId, $tenantId, $id, null, $total, 'cash', $createdAt]);
+        $audit[] = ['record_payment', 'payment', $paymentId, $createdAt, ['amount' => $total], 'sales'];
+        $stats['paid']++;
+    } else {
+        $invoices[$s['customer']][] = [$id, $total, $createdAt, $due, $s['days']];
     }
 }
-// A healthy shop: more to collect than to pay (positive net position on
-// Home), whatever the date and the random draws. If it is not, the most
-// recent invoices paid by credit customers are left unpaid instead (not yet
-// due, or overdue for older ones), until the net is comfortably positive.
+
+$partialLeft = 3;
+foreach ($invoices as $key => $list) {
+    // First unpaid invoice (everything before it is paid, oldest first).
+    $firstUnpaid = count($list);
+    if (in_array($key, $overdueCustomers, true)) {
+        // The latest invoice already past due stays unpaid, with all newer ones.
+        for ($i = count($list) - 1; $i >= 0; $i--) {
+            if ($list[$i][3] < $today) { $firstUnpaid = $i; break; }
+        }
+    } else {
+        // Only invoices not yet due are still unpaid.
+        for ($i = 0; $i < count($list); $i++) {
+            if ($list[$i][3] >= $today) { $firstUnpaid = $i; break; }
+        }
+    }
+    foreach ($list as $i => [$id, $total, $createdAt, $due, $daysAgo]) {
+        if ($i < $firstUnpaid) {
+            $terms = $customerData[$key][7];
+            $paidAt = plusDays($createdAt, min(rnd(2, max(2, $terms)), max(0, $daysAgo)));
+            $paymentId = uuid();
+            $paymentStmt->execute([$paymentId, $tenantId, $id, null, $total,
+                rnd(0, 1) ? 'bank_transfer' : 'check', $paidAt]);
+            $audit[] = ['record_payment', 'payment', $paymentId, $paidAt, ['amount' => $total], 'sales'];
+            $stats['paid']++;
+            continue;
+        }
+        if ($i === $firstUnpaid && in_array($key, $partialCustomers, true) && $partialLeft > 0) {
+            $paidAt = plusDays($createdAt, min(3, $daysAgo));
+            $amount = money($total * rnd(30, 60) / 100);
+            $paymentId = uuid();
+            $paymentStmt->execute([$paymentId, $tenantId, $id, null, $amount, 'check', $paidAt]);
+            $audit[] = ['record_payment', 'payment', $paymentId, $paidAt, ['amount' => $amount], 'admin'];
+            $partialLeft--;
+            $stats['partial']++;
+            continue;
+        }
+        $stats[$due < $today ? 'overdue' : 'open']++;
+    }
+}
+
+// Cash position clearly positive: suppliers are paid on time, so the shop
+// owes little. If the net is still under the target, the oldest unpaid
+// received purchases are settled (never the pending delivery).
 $net = function () use ($pdo, $t): float {
     $receivable = (float) $pdo->query("SELECT COALESCE(SUM(s.total),0) - COALESCE((SELECT SUM(p.amount) FROM payments p
         JOIN sales s2 ON s2.id = p.sale_id WHERE s2.tenant_id=$t),0) FROM sales s WHERE s.tenant_id=$t")->fetchColumn();
@@ -636,13 +658,18 @@ $net = function () use ($pdo, $t): float {
         JOIN purchases pu2 ON pu2.id = p.purchase_id WHERE pu2.tenant_id=$t),0) FROM purchases pu WHERE pu.tenant_id=$t")->fetchColumn();
     return $receivable - $payable;
 };
-$unpay = $pdo->prepare('DELETE FROM payments WHERE id = ?');
-while ($net() < 100 && $paidOnCredit) {
-    [$paymentId, $pastDue] = array_pop($paidOnCredit);
-    $unpay->execute([$paymentId]);
-    $audit = array_values(array_filter($audit, fn($a) => $a[2] !== $paymentId));
-    $stats['paid']--;
-    $stats[$pastDue ? 'overdue' : 'open']++;
+$unpaidPurchases = $pdo->query(
+    "SELECT pu.id, pu.total, pu.created_at FROM purchases pu
+     WHERE pu.tenant_id=$t AND pu.status='received'
+       AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.purchase_id = pu.id)
+     ORDER BY pu.created_at"
+)->fetchAll(PDO::FETCH_ASSOC);
+foreach ($unpaidPurchases as $pu) {
+    if ($net() >= 600) break;
+    $paidAt = min(date('Y-m-d H:i:s'), plusDays($pu['created_at'], 6));
+    $paymentId = uuid();
+    $paymentStmt->execute([$paymentId, $tenantId, null, $pu['id'], $pu['total'], 'bank_transfer', $paidAt]);
+    $audit[] = ['record_payment', 'payment', $paymentId, $paidAt, ['amount' => (float) $pu['total']], 'admin'];
 }
 
 echo "Sales: " . count($salesPlan) . " (paid {$stats['paid']}, partial {$stats['partial']}, "
