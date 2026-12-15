@@ -25,4 +25,11 @@ class StockController extends BaseController {
         http_response_code(201);
         echo json_encode(['movement' => $movement, 'current_stock' => $currentStock]);
     }
+
+    public function listMovements(): void {
+        header('Content-Type: application/json');
+        $claims = $this->authorize('manage_stock');
+        $repo = new StockMovementRepository();
+        echo json_encode(['movements' => $repo->recent($claims['tenant_id'])]);
+    }
 }

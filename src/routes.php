@@ -10,6 +10,7 @@ $router->post("$base/products", [App\Controllers\ProductController::class, 'stor
 $router->get("$base/warehouses", [App\Controllers\WarehouseController::class, 'index']);
 
 $router->post("$base/stock/movements", [App\Controllers\StockController::class, 'storeMovement']);
+$router->get("$base/stock/movements", [App\Controllers\StockController::class, 'listMovements']);
 $router->get("$base/customers", [App\Controllers\CustomerController::class, 'index']);
 $router->post("$base/customers", [App\Controllers\CustomerController::class, 'store']);
 

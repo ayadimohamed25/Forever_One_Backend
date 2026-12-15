@@ -34,4 +34,23 @@ class StockMovementRepository {
         $stmt->execute([$tenantId, $productId, $warehouseId]);
         return (int) $stmt->fetchColumn();
     }
+
+    /// Latest movements across all products, newest first.
+    public function recent(string $tenantId, int $limit = 30): array {
+        $pdo = Database::connect();
+        $stmt = $pdo->prepare(
+            "SELECT sm.id, sm.type, sm.quantity, sm.note, sm.created_at,
+                    p.name AS product_name, w.name AS warehouse_name
+             FROM stock_movements sm
+             JOIN products p ON p.id = sm.product_id
+             LEFT JOIN warehouses w ON w.id = sm.warehouse_id
+             WHERE sm.tenant_id = ?
+             ORDER BY sm.created_at DESC
+             LIMIT ?"
+        );
+        $stmt->bindValue(1, $tenantId);
+        $stmt->bindValue(2, $limit, \PDO::PARAM_INT);
+        $stmt->execute();
+        return $stmt->fetchAll(\PDO::FETCH_ASSOC);
+    }
 }
