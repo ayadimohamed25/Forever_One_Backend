@@ -120,6 +120,16 @@ class GeminiService {
             CURLOPT_TIMEOUT_MS => (int) ($timeout * 1000),
             CURLOPT_CONNECTTIMEOUT_MS => (int) min(4000, $timeout * 1000),
         ]);
+        // XAMPP's curl re-reads its large certificate file on every request
+        // (~0.35 s). On Windows, check against the system store instead;
+        // certificates are still verified. Elsewhere the default is kept.
+        if (PHP_OS_FAMILY === 'Windows' && defined('CURLSSLOPT_NATIVE_CA')) {
+            curl_setopt_array($ch, [
+                CURLOPT_SSL_OPTIONS => CURLSSLOPT_NATIVE_CA,
+                CURLOPT_CAINFO => null,
+                CURLOPT_CAPATH => null,
+            ]);
+        }
 
         $response = curl_exec($ch);
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);

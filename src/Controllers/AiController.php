@@ -73,7 +73,7 @@ class AiController extends BaseController {
     /// Exactly what the AI receives — to verify the figures.
     public function context(): void {
         $claims = $this->authorize('use_ai');
-        $locale = in_array($_GET['locale'] ?? 'en', ['en', 'fr'], true) ? $_GET['locale'] : 'en';
+        $locale = ($_GET['locale'] ?? 'en') === 'fr' ? 'fr' : 'en';
 
         header('Content-Type: text/plain; charset=utf-8');
         echo (new AiContextRepository())->buildContext($claims['tenant_id'], $locale);
