@@ -3,6 +3,7 @@ namespace App\Services;
 
 use App\Config\Database;
 use App\Repositories\CustomerRepository;
+use App\Repositories\PredictionRepository;
 use App\Repositories\ProductRepository;
 use App\Repositories\SupplierRepository;
 
@@ -150,8 +151,14 @@ class LocalAnswerService {
     private function stock(string $tenantId, bool $fr): string {
         $products = (new ProductRepository())->findAllByTenant($tenantId);
 
+        // Coverage and the quantity to order, so the answer can be acted on.
+        $forecast = array_column(
+            (new PredictionRepository())->stockForecast($tenantId), null, 'product_id'
+        );
+
         $out = [];
         $low = [];
+        $soon = [];
         foreach ($products as $p) {
             if (!(int) $p['is_active']) continue;
 
@@ -162,16 +169,19 @@ class LocalAnswerService {
                 'stock' => $stock,
                 'unit' => $p['unit'] ?? '',
                 'min' => $min,
+                'next' => $this->nextStep($forecast[$p['id']] ?? null, $p['unit'] ?? '', $fr),
             ];
 
             if ($stock <= 0) {
                 $out[] = $entry;
             } elseif ($stock <= $min) {
                 $low[] = $entry;
+            } elseif (($forecast[$p['id']]['urgency'] ?? '') === 'warning') {
+                $soon[] = $entry;
             }
         }
 
-        if (!$out && !$low) {
+        if (!$out && !$low && !$soon) {
             return $fr
                 ? "**Aucun produit** n'est en rupture ni sous son seuil."
                 : '**No product** is out of stock or below its threshold.';
@@ -185,7 +195,7 @@ class LocalAnswerService {
                 : '**Out of stock (' . count($out) . ')**';
             foreach ($out as $p) {
                 $lines[] = '- **' . $p['name'] . '** — 0 ' . $p['unit']
-                    . ($fr ? ' · seuil ' : ' · threshold ') . $p['min'];
+                    . ($fr ? ' · seuil ' : ' · threshold ') . $p['min'] . $p['next'];
             }
             $lines[] = '';
         }
@@ -196,11 +206,40 @@ class LocalAnswerService {
                 : '**Low stock (' . count($low) . ')**';
             foreach ($low as $p) {
                 $lines[] = '- **' . $p['name'] . '** — ' . $p['stock'] . ' ' . $p['unit']
-                    . ($fr ? ' · seuil ' : ' · threshold ') . $p['min'];
+                    . ($fr ? ' · seuil ' : ' · threshold ') . $p['min'] . $p['next'];
+            }
+            $lines[] = '';
+        }
+
+        if ($soon) {
+            $lines[] = $fr
+                ? '**À réapprovisionner bientôt (' . count($soon) . ')**'
+                : '**Reorder soon (' . count($soon) . ')**';
+            foreach ($soon as $p) {
+                $lines[] = '- **' . $p['name'] . '** — ' . $p['stock'] . ' ' . $p['unit']
+                    . ($fr ? ' · seuil ' : ' · threshold ') . $p['min'] . $p['next'];
             }
         }
 
         return trim(implode("\n", $lines));
+    }
+
+    /// " · 4 days of coverage · order 58" for one product of the forecast.
+    private function nextStep(?array $f, string $unit, bool $fr): string {
+        if (!$f) return '';
+        $days = $f['days_of_coverage'];
+        if ($days === null) {
+            return $fr ? ' · aucune vente sur 30 jours' : ' · no sales in the last 30 days';
+        }
+        $days = (int) max(0, $days);
+        $text = ' · ' . $days . ($fr
+            ? ($days > 1 ? ' jours' : ' jour') . ' de couverture'
+            : ($days === 1 ? ' day' : ' days') . ' of coverage');
+        if ($f['suggested_order'] > 0) {
+            $text .= ' · **' . ($fr ? 'à commander : ' : 'order ')
+                . $f['suggested_order'] . ($unit === '' ? '' : ' ' . $unit) . '**';
+        }
+        return $text;
     }
 
     /// Sales for the month, then the cash position and the stock — the same

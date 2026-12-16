@@ -149,6 +149,13 @@ $customerData = [
                    'Route de l\'Aéroport, Sfax', '9900112/I/M/000', 900, 15, 3],
     'bahja'    => ['Restaurant El Bahja', 'company', '74 210 455', 'elbahja.sfax@gmail.com',
                    'Rue Habib Maazoun, Sfax', '1029384/J/M/000', 2500, 15, 2],
+    // Recent customers: no weight, they appear among the latest sales only.
+    'nour'     => ['Pâtisserie Nour', 'company', '74 402 318', 'commande@patisserienour.tn',
+                   'Route de Gremda, Sfax', '2938475/K/M/000', 2000, 15, 0],
+    'jasmin'   => ['Café Le Jasmin', 'company', '22 604 517', null,
+                   'Sakiet Ezzit, Sfax', '3847561/L/M/000', 1500, 15, 0],
+    'kacem'    => ['Leïla Kacem', 'individual', '55 781 902', null,
+                   'Route El Ain, Sfax', null, 0, 0, 0],
 ];
 $customers = [];
 $customerPool = [];
@@ -323,7 +330,8 @@ while ($prevEnd > $prevStart && $k < 10 && $countIn($prevStart, $prevEnd) < 2) {
     $addSaleAt($ts);
     $k++;
 }
-usort($salesPlan, fn($a, $b) => [$b['days'], $b['hour']] <=> [$a['days'], $a['hour']]);
+// Oldest first, so the invoice numbers follow the dates.
+usort($salesPlan, fn($a, $b) => [$b['days'], $a['hour']] <=> [$a['days'], $b['hour']]);
 
 // Tune the trend so "this month vs last month" (same day range, as the
 // dashboard computes it) lands between +8% and +20%: scale the quantities
@@ -406,6 +414,21 @@ for ($guard = 0; $guard < 3000; $guard++) {
     $salesPlan[$i]['lines'][$j][1] = $dir < 0 ? max(1, (int) floor($qty * 0.8)) : $qty + 1;
 }
 
+// The latest invoices: many customers, and a mix of paid (on the spot) and
+// unpaid, so the top of the Sales list looks like a working week. Late payers'
+// new invoices stay unpaid.
+$latest = [
+    ['ennour', false], ['mongi', true], ['nour', true], ['majestic', false],
+    ['jasmin', false], ['oliviers', true], ['kacem', true], ['bahja', false],
+    ['golfe', false], ['nour', false], ['ennour', true], ['ali', false],
+    ['jasmin', true], ['mongi', true],
+];
+$newest = array_keys($salesPlan);
+usort($newest, fn($a, $b) => $saleTs($salesPlan[$b]) <=> $saleTs($salesPlan[$a]));
+foreach (array_slice($newest, 0, count($latest)) as $rank => $i) {
+    [$salesPlan[$i]['customer'], $salesPlan[$i]['paidNow']] = $latest[$rank];
+}
+
 // ───────────────────────── 5. The purchases plan ─────────────────────────
 // [days ago, supplier, [[product, qty]...], status, delivery, payment]
 // delivery: on_time | late (received after the expected date) | pending
@@ -477,7 +500,7 @@ echo 'Products: ' . count($products) . "\n";
 
 // ───────────────────────── 8. Purchases ─────────────────────────
 $purchaseStmt = $pdo->prepare(
-    'INSERT INTO purchases (id, tenant_id, supplier_id, warehouse_id, reference, expected_date,
+    'INSERT INTO purchases (id, tenant_id, supplier_id, warehouse_id, number, expected_date,
                             received_date, subtotal_ht, total_vat, total, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 );
@@ -549,7 +572,7 @@ echo 'Purchases: ' . count($purchasesPlan) . "\n";
 
 // ───────────────────────── 9. Sales and customer payments ─────────────────────────
 $saleStmt = $pdo->prepare(
-    'INSERT INTO sales (id, tenant_id, customer_id, warehouse_id, reference, due_date,
+    'INSERT INTO sales (id, tenant_id, customer_id, warehouse_id, number, due_date,
                         subtotal_ht, total_vat, total, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 );
@@ -597,8 +620,8 @@ foreach ($salesPlan as $s) {
     }
     $audit[] = ['create_sale', 'sale', $id, $createdAt, ['total' => $total], 'sales'];
 
-    if ($terms === 0) {
-        // Walk-in customer pays at the counter.
+    if ($terms === 0 || !empty($s['paidNow'])) {
+        // Walk-in customers, and some others, pay at the counter.
         $paymentId = uuid();
         $paymentStmt->execute([$paymentId, $tenantId, $id, null, $total, 'cash', $createdAt]);
         $audit[] = ['record_payment', 'payment', $paymentId, $createdAt, ['amount' => $total], 'sales'];

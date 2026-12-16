@@ -87,6 +87,9 @@ class AiContextRepository {
         $out[] = '';
         $out[] = $fr ? 'PRODUITS :' : 'PRODUCTS:';
         if (!$products) $out[] = '- ' . $none;
+        $forecast = array_column(
+            (new PredictionRepository())->stockForecast($tenantId), null, 'product_id'
+        );
         foreach ($products as $p) {
             $stock = (int) $p['current_stock'];
             $out[] = sprintf(
@@ -97,7 +100,7 @@ class AiContextRepository {
                 $fr ? 'prix HT' : 'price excl. VAT', $this->dt($this->num($p['price'])),
                 $fr ? 'TVA' : 'VAT', rtrim(rtrim(number_format($this->num($p['vat_rate']), 2, '.', ''), '0'), '.'),
                 $this->productStatus($p, $fr)
-            );
+            ) . $this->forecastText($forecast[$p['id']] ?? null, $fr);
         }
 
         // ── Customers ──
@@ -203,6 +206,7 @@ class AiContextRepository {
                 "5. N'écris JAMAIS de balises entre crochets comme [ALERTE RUPTURE] ou [ALERTE]. Pour signaler un produit, écris son statut en toutes lettres, ex. **Rupture de stock**.",
                 '6. Sois concis et concret.',
                 "7. Si on te demande un résumé, un aperçu ou un bilan de l'activité, commence TOUJOURS par le chiffre d'affaires du mois en cours, le nombre de ventes et l'évolution par rapport au mois dernier. Enchaîne avec la trésorerie (créances et nombre de clients qui doivent, dettes fournisseurs), puis le stock (valeur, produits en rupture, produits sous le seuil).",
+                "8. Pour toute question sur le stock (ruptures, stock bas, quoi commander), donne pour chaque produit concerné ses jours de couverture et la quantité suggérée à commander, telles qu'elles figurent dans les données.",
             ]);
         }
         return implode("\n", [
@@ -215,7 +219,20 @@ class AiContextRepository {
             '5. NEVER output square-bracket tags such as [STOCK ALERT] or [ALERT]. To flag a product, write its status in words, e.g. **Out of stock**.',
             '6. Be concise and concrete.',
             '7. When asked for a summary, an overview or how the business is doing, ALWAYS start with this month\'s revenue, the number of sales and the change versus last month. Then the cash position (receivables and how many customers owe money, payables), then stock (value, products out of stock, products below threshold).',
+            '8. For any stock question (running out, low stock, what to order), give each product concerned its days of coverage and the suggested quantity to order, as they appear in the data.',
         ]);
+    }
+
+    /// The forecast's figures, as the Insights screen shows them.
+    private function forecastText(?array $f, bool $fr): string {
+        if (!$f || $f['days_of_coverage'] === null) return '';
+        $text = ($fr ? ' | jours de couverture : ' : ' | days of coverage: ')
+            . (int) max(0, $f['days_of_coverage']);
+        if ($f['suggested_order'] > 0) {
+            $text .= ($fr ? ' | quantité suggérée à commander : ' : ' | suggested order: ')
+                . $f['suggested_order'];
+        }
+        return $text;
     }
 
     /// Same rule as the Products screen: 0 or less → out, at or below the
