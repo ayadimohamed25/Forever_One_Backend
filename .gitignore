@@ -7,3 +7,6 @@ output*.txt
 
 # AI request log (local only, never committed)
 /storage/ai.log
+
+# Generated PDFs in the project root
+/*.pdf

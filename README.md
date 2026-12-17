@@ -29,7 +29,13 @@ PHP 8, MySQL/MariaDB (PDO), Apache (XAMPP), Composer: `firebase/php-jwt` (login 
    composer install
    ```
 
-3. Create an empty database in phpMyAdmin, for example `forever_one` (`utf8mb4`), and load the Forever One tables into it. The table definitions are not in this repo yet, so import them from your own dump. Then bring it up to date: `php database/migrate.php` (safe to run any number of times).
+3. Create an empty database in phpMyAdmin, for example `forever_one` (`utf8mb4`, `utf8mb4_unicode_ci`), then import the structure (tables, keys and indexes, no data):
+
+   ```bash
+   mysql -u root forever_one < database/schema.sql
+   ```
+
+   (Or use phpMyAdmin: Import, `database/schema.sql`.)
 4. Create `.env` in the project root (it is git-ignored; never commit it):
 
    ```ini
@@ -46,9 +52,10 @@ PHP 8, MySQL/MariaDB (PDO), Apache (XAMPP), Composer: `firebase/php-jwt` (login 
 
    `GEMINI_API_KEY` is optional: leave it empty and the Copilot uses its built-in fallback. Get a key from Google AI Studio to switch on Gemini. `GEMINI_MODEL` empty uses the default.
 
-5. Load the demo company:
+5. Bring the database up to date (safe to run any number of times), then load the demo company:
 
    ```bash
+   php database/migrate.php
    php database/seed_demo.php
    ```
 
@@ -76,5 +83,6 @@ The demo password is defined at the top of `database/seed_demo.php`. Change it b
 | `src/routes.php` | Every route. |
 | `src/Controllers`, `Services`, `Repositories` | HTTP, business rules, SQL. |
 | `src/Core/Permissions.php` | Role and permission matrix. |
+| `database/schema.sql` | Database structure (no data). |
 | `database/migrate.php` | Idempotent schema updates. |
 | `database/seed_demo.php` | Demo data. |
