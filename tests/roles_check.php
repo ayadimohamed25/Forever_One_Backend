@@ -4,17 +4,19 @@
  *
  *   php tests/roles_check.php
  *
- * Runs against the demo company (php database/seed_demo.php first), read
- * only. Exits 1 and lists every failed expectation.
+ * Builds its own database (forever_one_test: schema, migrate, demo seed) and
+ * an API on it, and works only there: the demo database is never touched.
+ * Exits 1 and lists every failed expectation.
  */
-require __DIR__ . '/../vendor/autoload.php';
-Dotenv\Dotenv::createImmutable(__DIR__ . '/..')->safeLoad();
+require __DIR__ . '/support/test_database.php';
 
 use App\Core\Permissions;
 use App\Repositories\AiContextRepository;
 use App\Repositories\DashboardRepository;
 use App\Services\LocalAnswerService;
 
+// A fresh forever_one_test (never the demo database) with an API on it.
+$api = TestDatabase::start();
 $pdo = App\Config\Database::connect();
 $tenant = $pdo->query("SELECT t.id FROM tenants t WHERE t.name = 'Épicerie El Baraka'")->fetchColumn();
 if (!$tenant) { fwrite(STDERR, "Demo company not found: run php database/seed_demo.php\n"); exit(2); }
@@ -90,11 +92,9 @@ check('sales: stock, payment and credit alerts, no deliveries',
     $types('commercial') == ['out_of_stock', 'low_stock', 'overdue_payment', 'credit_exceeded']);
 
 // ── Over HTTP: the sale flow, as each role ──
-// Needs Apache and the demo accounts. The sale made here is deleted again
-// (which puts the stock back), so the demo data is left as it was.
+// On the API started above, which reads forever_one_test.
 echo "Sale flow over HTTP\n";
-preg_match("/DEMO_PASSWORD = '([^']*)'/", file_get_contents(__DIR__ . '/../database/seed_demo.php'), $m);
-$base = 'http://localhost/forever-one-backend/public/index.php/api/v1';
+$base = $api;
 $call = function (string $method, string $path, ?string $token, ?array $body = null) use ($base): array {
     $ctx = stream_context_create(['http' => [
         'method' => $method, 'ignore_errors' => true, 'timeout' => 20,
@@ -106,12 +106,12 @@ $call = function (string $method, string $path, ?string $token, ?array $body = n
     preg_match('#HTTP/\S+ (\d+)#', $http_response_header[0] ?? '', $c);
     return [(int) ($c[1] ?? 0), json_decode($raw, true)];
 };
+$m = [1 => TestDatabase::demoPassword()];
 $login = fn(string $email) => $call('POST', '/auth/login', null, ['email' => $email, 'password' => $m[1]])[1]['token'] ?? null;
 $rep = $login('ventes@elbaraka.tn');
 $stock = $login('stock@elbaraka.tn');
-if (!$rep || !$stock) {
-    echo "  skip (Apache or the demo accounts are not available)\n";
-} else {
+check('both demo accounts sign in on the test API', (bool) ($rep && $stock));
+if ($rep && $stock) {
     [$code, $whs] = $call('GET', '/warehouses', $rep);
     check('sales rep can list warehouses', $code === 200 && is_array($whs) && count($whs) > 0);
     check('...but only id, name and active (no stock, no value)',
@@ -129,11 +129,10 @@ if (!$rep || !$stock) {
     foreach ($call('GET', '/products', $rep)[1] as $p) if ((int) $p['current_stock'] > 5 && (int) $p['is_active']) { $product = $p; break; }
     $sale = ['customer_id' => $customer, 'warehouse_id' => $whs[0]['id'], 'reference' => 'ROLES-CHECK',
         'lines' => [['product_id' => $product['id'], 'quantity' => 1, 'unit_price' => (float) $product['price'], 'vat_rate' => (float) $product['vat_rate']]]];
-    // A sale left behind by an interrupted run is removed first.
-    foreach ($call('GET', '/sales?search=ROLES-CHECK', $rep)[1] ?? [] as $old) {
-        if (($old['reference'] ?? '') === 'ROLES-CHECK') $call('POST', '/sales/delete', $rep, ['id' => $old['id']]);
-    }
+    $numbers = $pdo->query("SELECT CAST(SUBSTRING(number, 10) AS UNSIGNED) FROM sales WHERE number LIKE 'FAC-" . date('Y') . "-%' ORDER BY 1")->fetchAll(PDO::FETCH_COLUMN);
+    check('seeded invoice numbers run 1..N with no gap', $numbers === range(1, count($numbers)));
     [$code, $made] = $call('POST', '/sales', $rep, $sale);
+    check('...and it takes the next number', ($made['number'] ?? '') === sprintf('FAC-%s-%04d', date('Y'), count($numbers) + 1));
     check('sales rep completes a sale', $code === 201 && !empty($made['id']));
     if (!empty($made['id'])) {
         check('...and finds it as an invoice', $call('GET', '/sales/show?id=' . $made['id'], $rep)[0] === 200);

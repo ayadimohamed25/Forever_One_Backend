@@ -767,6 +767,30 @@ $pdo->exec(
      WHERE u.tenant_id = $t"
 );
 
+// The document counters must agree with the numbers just written, or the
+// next real invoice would skip ahead (a gap in the numbering).
+$pdo->exec("DELETE FROM document_counters WHERE tenant_id = $t");
+$pdo->exec(
+    "INSERT INTO document_counters (tenant_id, kind, year, `last`)
+     SELECT $t, 'sale', CAST(SUBSTRING(number, 5, 4) AS UNSIGNED),
+            MAX(CAST(SUBSTRING(number, 10) AS UNSIGNED))
+     FROM sales WHERE tenant_id = $t AND number REGEXP '^FAC-[0-9]{4}-[0-9]+$'
+     GROUP BY 3"
+);
+$pdo->exec(
+    "INSERT INTO document_counters (tenant_id, kind, year, `last`)
+     SELECT $t, 'purchase', CAST(SUBSTRING(number, 4, 4) AS UNSIGNED),
+            MAX(CAST(SUBSTRING(number, 9) AS UNSIGNED))
+     FROM purchases WHERE tenant_id = $t AND number REGEXP '^BC-[0-9]{4}-[0-9]+$'
+     GROUP BY 3"
+);
+$pdo->exec(
+    "INSERT INTO document_counters (tenant_id, kind, year, `last`)
+     SELECT $t, 'product', 0, MAX(CAST(SUBSTRING(sku, 5) AS UNSIGNED))
+     FROM products WHERE tenant_id = $t AND sku REGEXP '^PRD-[0-9]+$'
+     HAVING COUNT(*) > 0"
+);
+
 $pdo->commit();
 
 // ─────────────────── 11. What the demo will show ───────────────────

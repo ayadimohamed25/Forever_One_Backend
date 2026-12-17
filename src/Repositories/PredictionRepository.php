@@ -103,11 +103,16 @@ class PredictionRepository {
         }, $rows);
     }
 
-       /// Ranks customers to follow up (0–100). Returns facts rather than a
+    /// Ranks customers to follow up (0–100). Returns facts rather than a
     /// sentence, so the app and the PDF can phrase the reason in the user's
     /// language instead of hard-coded French.
+    ///
+    /// How the score is made (see score()): what is LATE counts most, what is
+    /// merely unpaid but not due yet counts very little.
     public function customerScoring(string $tenantId): array {
         $pdo = Database::connect();
+        // One row per customer. "Overdue" = an invoice past its due date with
+        // something left to pay; days late counts from that due date.
         $stmt = $pdo->prepare(
             "SELECT c.id, c.name, c.phone, c.credit_limit,
                     COALESCE(SUM(s.total), 0) as total_sales,
@@ -119,7 +124,18 @@ class PredictionRepository {
                     (SELECT COUNT(*) FROM sales s7
                      WHERE s7.customer_id = c.id AND s7.due_date < CURDATE()
                        AND s7.total - COALESCE((SELECT SUM(p7.amount) FROM payments p7
-                                                WHERE p7.sale_id = s7.id), 0) > 0.009) as overdue_count
+                                                WHERE p7.sale_id = s7.id), 0) > 0.009) as overdue_count,
+                    COALESCE((SELECT SUM(s8.total - COALESCE((SELECT SUM(p8.amount) FROM payments p8
+                                                              WHERE p8.sale_id = s8.id), 0))
+                              FROM sales s8
+                              WHERE s8.customer_id = c.id AND s8.due_date < CURDATE()
+                                AND s8.total - COALESCE((SELECT SUM(p9.amount) FROM payments p9
+                                                         WHERE p9.sale_id = s8.id), 0) > 0.009), 0) as overdue_amount,
+                    COALESCE((SELECT MAX(DATEDIFF(CURDATE(), s10.due_date))
+                              FROM sales s10
+                              WHERE s10.customer_id = c.id AND s10.due_date < CURDATE()
+                                AND s10.total - COALESCE((SELECT SUM(p10.amount) FROM payments p10
+                                                          WHERE p10.sale_id = s10.id), 0) > 0.009), 0) as max_days_late
              FROM customers c
              LEFT JOIN sales s ON s.customer_id = c.id
              WHERE c.tenant_id = ?
@@ -135,22 +151,8 @@ class PredictionRepository {
             $creditLimit = (float) $c['credit_limit'];
             $neverPurchased = $daysSince >= 9999;
             $overLimit = $creditLimit > 0 && $balance > $creditLimit;
-
-            // Weighted by amount owed, inactivity, and credit limit usage.
-            $score = 0;
-            if ($balance > 0) {
-                $score += min(50, ($balance / max($creditLimit, 1)) * 50);
-            }
-            if ($neverPurchased) {
-                $score += 20;
-            } elseif ($daysSince > 60) {
-                $score += 30;
-            } elseif ($daysSince > 30) {
-                $score += 15;
-            }
-            if ($overLimit) {
-                $score += 20;
-            }
+            $overdueAmount = (float) $c['overdue_amount'];
+            $daysLate = (int) $c['max_days_late'];
 
             $results[] = [
                 'customer_id' => $c['id'],
@@ -162,11 +164,47 @@ class PredictionRepository {
                 'never_purchased' => $neverPurchased,
                 'over_credit_limit' => $overLimit,
                 'overdue_count' => (int) $c['overdue_count'],
-                'score' => (int) round(min(100, $score)),
+                'overdue_amount' => round($overdueAmount, 2),
+                'days_late' => $daysLate,
+                'score' => self::score($balance, $creditLimit, $overdueAmount, $daysLate,
+                    $neverPurchased ? null : $daysSince),
             ];
         }
 
-        usort($results, fn($a, $b) => $b['score'] <=> $a['score']);
+        // Highest score first; the larger debt breaks a tie.
+        usort($results, fn($a, $b) => [$b['score'], $b['balance']] <=> [$a['score'], $a['balance']]);
         return $results;
+    }
+
+    /// The follow-up score, 0–100, from six things:
+    ///   up to 40  the overdue amount (500 DT or more overdue = all 40)
+    ///   up to 30  how late the oldest overdue invoice is (60 days or more = all 30)
+    ///   15        the customer owes more than their credit limit (when one is set)
+    ///   up to 10  the whole unpaid balance against the credit limit (only with a limit)
+    ///   up to 10  no purchase for a while (31–60 days: 5, over 60 or never: 10)
+    ///   up to 5   unpaid money that is not due yet (500 DT or more = all 5)
+    /// A fresh invoice that is not due yet therefore ranks low: a customer who
+    /// bought today and owes 1.87 DT scores 0, and any real overdue debt scores
+    /// above even a large invoice that is still within its terms.
+    public static function score(
+        float $balance, float $creditLimit, float $overdueAmount, int $daysLate, ?int $daysSincePurchase
+    ): int {
+        $score = 0.0;
+        if ($overdueAmount > 0.009) {
+            $score += min(40, $overdueAmount / 500 * 40);
+            $score += min(30, $daysLate / 60 * 30);
+        }
+        $notDue = max(0.0, $balance - $overdueAmount);
+        $score += min(5, $notDue / 500 * 5);
+        if ($creditLimit > 0 && $balance > 0) {
+            $score += min(10, $balance / $creditLimit * 10);
+            if ($balance > $creditLimit) $score += 15;
+        }
+        if ($daysSincePurchase === null || $daysSincePurchase > 60) {
+            $score += 10;
+        } elseif ($daysSincePurchase > 30) {
+            $score += 5;
+        }
+        return (int) round(min(100, $score));
     }
 }

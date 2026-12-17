@@ -11,9 +11,16 @@ class Database {
         return self::$pdo ??= self::open();
     }
 
+    /// A real environment variable wins over .env (so the tests can point
+    /// the same code at forever_one_test); otherwise the .env value.
+    private static function env(string $key): string {
+        $v = getenv($key);
+        return $v !== false ? $v : ($_ENV[$key] ?? '');
+    }
+
     private static function open(): PDO {
-        $dsn = "mysql:host={$_ENV['DB_HOST']};dbname={$_ENV['DB_NAME']};charset=utf8mb4";
-        return new PDO($dsn, $_ENV['DB_USER'], $_ENV['DB_PASS'], [
+        $dsn = 'mysql:host=' . self::env('DB_HOST') . ';dbname=' . self::env('DB_NAME') . ';charset=utf8mb4';
+        return new PDO($dsn, self::env('DB_USER'), self::env('DB_PASS'), [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         ]);
     }

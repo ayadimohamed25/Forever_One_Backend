@@ -98,8 +98,8 @@ class CustomerRepository {
             $data['email'] ?? null,
             $data['address'] ?? null,
             $data['tax_id'] ?? null,
-            in_array($data['customer_type'] ?? 'company', ['individual', 'company'])
-                ? $data['customer_type'] : 'company',
+            in_array($data['customer_type'] ?? 'company', ['individual', 'company'], true)
+                ? ($data['customer_type'] ?? 'company') : 'company',
             $data['payment_terms_days'] ?? 0,
             $data['notes'] ?? null,
             $data['credit_limit'] ?? 0,
@@ -121,8 +121,8 @@ class CustomerRepository {
             $data['email'] ?? null,
             $data['address'] ?? null,
             $data['tax_id'] ?? null,
-            in_array($data['customer_type'] ?? 'company', ['individual', 'company'])
-                ? $data['customer_type'] : 'company',
+            in_array($data['customer_type'] ?? 'company', ['individual', 'company'], true)
+                ? ($data['customer_type'] ?? 'company') : 'company',
             $data['payment_terms_days'] ?? 0,
             $data['notes'] ?? null,
             $data['credit_limit'] ?? 0,

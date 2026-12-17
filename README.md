@@ -85,4 +85,15 @@ The demo password is defined at the top of `database/seed_demo.php`. Change it b
 | `src/Core/Permissions.php` | Role and permission matrix. |
 | `database/schema.sql` | Database structure (no data). |
 | `database/migrate.php` | Idempotent schema updates. |
+| `tests/roles_check.php` | What each role may see and do, and a sale made by a sales rep. |
+| `tests/follow_ups_check.php` | The Insights follow-up score (a fresh invoice ranks low, overdue debts rank high). |
 | `database/seed_demo.php` | Demo data. |
+
+## Tests
+
+```
+php tests/roles_check.php
+php tests/follow_ups_check.php
+```
+
+The tests never touch the demo database. Each run drops and recreates a separate `forever_one_test` database (from `database/schema.sql`, then `migrate.php` and `seed_demo.php`), starts PHP's built-in web server on it for the HTTP checks, and refuses to run on any database whose name does not end in `_test`. Invoices in the demo database are numbered without gaps, so a test must not create or delete one there. `seed_demo.php` also resets the document counters, so the first invoice after a reseed follows the last seeded number.
