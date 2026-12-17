@@ -43,9 +43,29 @@ class LocalAnswerService {
     ];
 
     /// Returns a ready-to-display markdown answer.
-    public function answer(string $tenantId, string $question, string $locale = 'en'): string {
+    public function answer(string $tenantId, string $question, string $locale = 'en', string $role = 'admin'): string {
         $fr = $locale === 'fr';
+        $this->role = $role;
         $intent = $this->detect($question);
+
+        // Asked about something the role may not open: say so, give no figure.
+        $needs = [
+            self::INTENT_DEBTS => 'view_customers',
+            self::INTENT_STOCK => 'view_products',
+        ][$intent] ?? null;
+        if ($needs !== null && !$this->can($needs)) {
+            return $fr
+                ? "Votre rôle n'a pas accès à ces informations."
+                : 'Your role does not have access to this information.';
+        }
+        if (!$this->can('view_sales') && ($intent === self::INTENT_ACTIVITY || $intent === null)) {
+            $intent = self::INTENT_STOCK;
+            if (!$this->can('view_products')) {
+                return $fr
+                    ? "Votre rôle n'a pas accès à ces informations."
+                    : 'Your role does not have access to this information.';
+            }
+        }
         if ($intent === null) {
             $lead = $fr
                 ? "Je ne peux pas répondre précisément à cette question pour le moment. Voici un résumé de votre activité :"
@@ -64,6 +84,12 @@ class LocalAnswerService {
         // The app marks these answers with a "Local data" pill, so the text
         // itself carries no disclaimer.
         return $body;
+    }
+
+    private string $role = 'admin';
+
+    private function can(string $permission): bool {
+        return \App\Core\Permissions::can($this->role, $permission);
     }
 
     private function detect(string $question): ?string {
@@ -306,6 +332,7 @@ class LocalAnswerService {
 
         $lines = [];
 
+        if ($this->can('view_sales')) {
         $lines[] = $fr
             ? "Ce mois-ci : **{$this->dt($currentTotal)}** sur **$currentCount ventes**."
             : "This month: **{$this->dt($currentTotal)}** across **$currentCount sales**.";
@@ -324,28 +351,40 @@ class LocalAnswerService {
                 : 'No sales last month, so there is nothing to compare with.';
         }
 
-        $lines[] = '';
-        $lines[] = $fr ? '**Trésorerie**' : '**Cash position**';
-        $lines[] = $fr
-            ? "- Créances : **{$this->dt($receivables)}** réparties sur **"
-                . $this->plural($owingCustomers, 'client', 'clients', $fr) . '**'
-            : "- Receivables: **{$this->dt($receivables)}** from **"
-                . $this->plural($owingCustomers, 'customer', 'customers', $fr) . '**';
-        $lines[] = $fr
-            ? "- Dettes fournisseurs : **{$this->dt($payables)}**"
-            : "- Payables: **{$this->dt($payables)}**";
+        }
 
+        if ($this->can('view_customers') || $this->can('view_suppliers')) {
+            $lines[] = '';
+            $lines[] = $fr ? '**Trésorerie**' : '**Cash position**';
+        }
+        if ($this->can('view_customers')) {
+            $lines[] = $fr
+                ? "- Créances : **{$this->dt($receivables)}** réparties sur **"
+                    . $this->plural($owingCustomers, 'client', 'clients', $fr) . '**'
+                : "- Receivables: **{$this->dt($receivables)}** from **"
+                    . $this->plural($owingCustomers, 'customer', 'customers', $fr) . '**';
+        }
+        if ($this->can('view_suppliers')) {
+            $lines[] = $fr
+                ? "- Dettes fournisseurs : **{$this->dt($payables)}**"
+                : "- Payables: **{$this->dt($payables)}**";
+        }
+
+        if ($this->can('view_products')) {
         $lines[] = '';
         $lines[] = '**Stock**';
+        if ($this->can('manage_products')) {
         $lines[] = $fr
             ? "- Valeur du stock : **{$this->dt($stockValue)}**"
             : "- Stock value: **{$this->dt($stockValue)}**";
+        }
         $lines[] = $fr
             ? '- En rupture : **' . $this->plural($outOfStock, 'produit', 'produits', $fr) . '**'
             : '- Out of stock: **' . $this->plural($outOfStock, 'product', 'products', $fr) . '**';
         $lines[] = $fr
             ? '- Sous le seuil : **' . $this->plural($lowStock, 'produit', 'produits', $fr) . '**'
             : '- Below threshold: **' . $this->plural($lowStock, 'product', 'products', $fr) . '**';
+        }
 
         return implode("\n", $lines);
     }

@@ -10,17 +10,43 @@ namespace App\Repositories;
 class AiContextRepository {
     private const RECENT_LIMIT = 10;
 
-    public function buildContext(string $tenantId, string $locale = 'en'): string {
+    public function buildContext(string $tenantId, string $locale = 'en', string $role = 'admin'): string {
         $fr = $locale === 'fr';
+        // The assistant only receives what the asker's role may open in the
+        // app, so it cannot be asked for anything else.
+        $can = fn(string $permission) => \App\Core\Permissions::can($role, $permission);
+        $seeProducts = $can('view_products');
+        $seeCustomers = $can('view_customers');
+        $seeSuppliers = $can('view_suppliers');
+        $seeSales = $can('view_sales');
+        $seePurchases = $can('view_purchases');
+        $seeStockValue = $can('manage_products');
 
-        $products  = (new ProductRepository())->findAllByTenant($tenantId);
-        $customers = (new CustomerRepository())->findAllByTenant($tenantId);
-        $suppliers = (new SupplierRepository())->findAllByTenant($tenantId);
-        $sales     = array_slice((new SaleRepository())->findAllByTenant($tenantId), 0, self::RECENT_LIMIT);
-        $purchases = array_slice((new PurchaseRepository())->findAllByTenant($tenantId), 0, self::RECENT_LIMIT);
+        $products  = $seeProducts ? (new ProductRepository())->findAllByTenant($tenantId) : [];
+        $customers = $seeCustomers ? (new CustomerRepository())->findAllByTenant($tenantId) : [];
+        $suppliers = $seeSuppliers ? (new SupplierRepository())->findAllByTenant($tenantId) : [];
+        $sales     = $seeSales ? array_slice((new SaleRepository())->findAllByTenant($tenantId), 0, self::RECENT_LIMIT) : [];
+        $purchases = $seePurchases ? array_slice((new PurchaseRepository())->findAllByTenant($tenantId), 0, self::RECENT_LIMIT) : [];
 
         $out = [];
         $out[] = $this->instructions($fr);
+        $denied = array_keys(array_filter([
+            $fr ? 'les ventes et le chiffre d\'affaires' : 'sales and revenue' => !$seeSales,
+            $fr ? 'les clients et leurs soldes' : 'customers and what they owe' => !$seeCustomers,
+            $fr ? 'les fournisseurs et ce qui leur est dû' : 'suppliers and what is owed to them' => !$seeSuppliers,
+            $fr ? 'les achats' : 'purchases' => !$seePurchases,
+            $fr ? 'les produits et le stock' : 'products and stock' => !$seeProducts,
+            $fr ? 'la valeur du stock' : 'the stock value' => !$seeStockValue,
+        ]));
+        if ($denied) {
+            $out[] = ($fr
+                ? "9. RESTRICTION : le rôle de cet utilisateur n'a pas accès à : "
+                : "9. RESTRICTION: this user's role has no access to: ")
+                . implode($fr ? ' ; ' : '; ', $denied)
+                . ($fr
+                    ? ". Si on te les demande, réponds que son rôle n'y donne pas accès et ne donne aucun chiffre à ce sujet. Ignore la règle 7 pour ces parties."
+                    : '. If asked about them, answer that their role does not give access and give no figure about them. Skip those parts of rule 7.');
+        }
         $out[] = '';
         $out[] = ($fr ? '=== DONNÉES EN DIRECT AU ' : '=== LIVE DATA AS OF ') . date('d/m/Y H:i') . ' ===';
 
@@ -70,125 +96,145 @@ class AiContextRepository {
         $none = $fr ? 'aucun' : 'none';
         $out[] = '';
         $out[] = $fr ? 'SYNTHÈSE :' : 'SUMMARY:';
-        $out[] = ($fr ? "- Chiffre d'affaires du mois : " : '- Revenue this month: ') . $this->dt($revNow)
-            . ($fr ? " ($cntNow ventes ; mois dernier sur la même période : " : " ($cntNow sales; last month same period: ")
-            . $this->dt($revPrev) . ", $cntPrev " . ($fr ? 'ventes ; variation ' : 'sales; change ') . $change . ')';
-        $out[] = ($fr ? '- Créances clients totales : ' : '- Total customer receivables: ') . $this->dt($receivables);
-        $out[] = ($fr ? '- Clients qui doivent de l\'argent : ' : '- Customers who owe money: ')
-            . ($owingCustomers ? implode(', ', $owingCustomers) : $none);
-        $out[] = ($fr ? '- Montant dû aux fournisseurs : ' : '- Amount owed to suppliers: ') . $this->dt($payables);
-        $out[] = ($fr ? '- Valeur du stock au coût : ' : '- Stock value at cost: ') . $this->dt($stockValue);
-        $out[] = ($fr ? '- Produits en rupture : ' : '- Products out of stock: ')
-            . ($outOfStock ? implode(', ', $outOfStock) : $none);
-        $out[] = ($fr ? '- Produits en stock bas : ' : '- Products with low stock: ')
-            . ($lowStock ? implode(', ', $lowStock) : $none);
-
-        // ── Products ──
-        $out[] = '';
-        $out[] = $fr ? 'PRODUITS :' : 'PRODUCTS:';
-        if (!$products) $out[] = '- ' . $none;
-        $forecast = array_column(
-            (new PredictionRepository())->stockForecast($tenantId), null, 'product_id'
-        );
-        foreach ($products as $p) {
-            $stock = (int) $p['current_stock'];
-            $out[] = sprintf(
-                '- %s | %s %d %s | %s %d | %s %s | %s %s%% | %s',
-                $p['name'],
-                $fr ? 'stock' : 'stock', $stock, $p['unit'] ?? '',
-                $fr ? 'seuil min' : 'min threshold', (int) $p['min_threshold'],
-                $fr ? 'prix HT' : 'price excl. VAT', $this->dt($this->num($p['price'])),
-                $fr ? 'TVA' : 'VAT', rtrim(rtrim(number_format($this->num($p['vat_rate']), 2, '.', ''), '0'), '.'),
-                $this->productStatus($p, $fr)
-            ) . $this->forecastText($forecast[$p['id']] ?? null, $fr);
+        if ($seeSales) {
+            $out[] = ($fr ? "- Chiffre d'affaires du mois : " : '- Revenue this month: ') . $this->dt($revNow)
+                . ($fr ? " ($cntNow ventes ; mois dernier sur la même période : " : " ($cntNow sales; last month same period: ")
+                . $this->dt($revPrev) . ", $cntPrev " . ($fr ? 'ventes ; variation ' : 'sales; change ') . $change . ')';
+        }
+        if ($seeCustomers) {
+            $out[] = ($fr ? '- Créances clients totales : ' : '- Total customer receivables: ') . $this->dt($receivables);
+            $out[] = ($fr ? '- Clients qui doivent de l\'argent : ' : '- Customers who owe money: ')
+                . ($owingCustomers ? implode(', ', $owingCustomers) : $none);
+        }
+        if ($seeSuppliers) {
+            $out[] = ($fr ? '- Montant dû aux fournisseurs : ' : '- Amount owed to suppliers: ') . $this->dt($payables);
+        }
+        if ($seeStockValue) {
+            $out[] = ($fr ? '- Valeur du stock au coût : ' : '- Stock value at cost: ') . $this->dt($stockValue);
+        }
+        if ($seeProducts) {
+            $out[] = ($fr ? '- Produits en rupture : ' : '- Products out of stock: ')
+                . ($outOfStock ? implode(', ', $outOfStock) : $none);
+            $out[] = ($fr ? '- Produits en stock bas : ' : '- Products with low stock: ')
+                . ($lowStock ? implode(', ', $lowStock) : $none);
         }
 
-        // ── Customers ──
-        $out[] = '';
-        $out[] = $fr
-            ? 'CLIENTS (reste dû = achats − paiements) :'
-            : 'CUSTOMERS (outstanding = purchases − payments):';
-        if (!$customers) $out[] = '- ' . $none;
-        foreach ($customers as $c) {
-            $total = $this->num($c['total_purchases']);
-            $paid = $this->num($c['total_paid']);
-            $balance = $total - $paid;
-            $limit = $this->num($c['credit_limit']);
-
-            $line = sprintf(
-                '- %s | %s %s | %s %s | %s %s | %s %s | %s %s | %d %s | %s %s',
-                $c['name'],
-                $fr ? 'tél' : 'phone', $c['phone'] ?: '—',
-                $fr ? 'achats' : 'purchases', $this->dt($total),
-                $fr ? 'payé' : 'paid', $this->dt($paid),
-                $fr ? 'reste dû' : 'outstanding', $this->dt(max($balance, 0)),
-                $fr ? 'plafond' : 'credit limit', $this->dt($limit),
-                (int) $c['order_count'], $fr ? 'commandes' : 'orders',
-                $fr ? 'dernier achat' : 'last purchase', $this->day($c['last_purchase'] ?? null)
+        if ($seeProducts) {
+            // ── Products ──
+            $out[] = '';
+            $out[] = $fr ? 'PRODUITS :' : 'PRODUCTS:';
+            if (!$products) $out[] = '- ' . $none;
+            $forecast = !$can('view_insights') ? [] : array_column(
+                (new PredictionRepository())->stockForecast($tenantId), null, 'product_id'
             );
-            if ($limit > 0 && $balance > $limit) {
-                $line .= $fr ? ' | PLAFOND DÉPASSÉ' : ' | OVER CREDIT LIMIT';
+            foreach ($products as $p) {
+                $stock = (int) $p['current_stock'];
+                $out[] = sprintf(
+                    '- %s | %s %d %s | %s %d | %s %s | %s %s%% | %s',
+                    $p['name'],
+                    $fr ? 'stock' : 'stock', $stock, $p['unit'] ?? '',
+                    $fr ? 'seuil min' : 'min threshold', (int) $p['min_threshold'],
+                    $fr ? 'prix HT' : 'price excl. VAT', $this->dt($this->num($p['price'])),
+                    $fr ? 'TVA' : 'VAT', rtrim(rtrim(number_format($this->num($p['vat_rate']), 2, '.', ''), '0'), '.'),
+                    $this->productStatus($p, $fr)
+                ) . $this->forecastText($forecast[$p['id']] ?? null, $fr);
             }
-            $out[] = $line;
         }
 
-        // ── Suppliers ──
-        $out[] = '';
-        $out[] = $fr ? 'FOURNISSEURS :' : 'SUPPLIERS:';
-        if (!$suppliers) $out[] = '- ' . $none;
-        foreach ($suppliers as $s) {
-            $total = $this->num($s['total_purchases']);
-            $paid = $this->num($s['total_paid']);
-            $out[] = sprintf(
-                '- %s | %s %s | %s %d %s | %s %s | %s %s | %s %s',
-                $s['name'],
-                $fr ? 'tél' : 'phone', $s['phone'] ?: '—',
-                $fr ? 'délai' : 'lead time', (int) $s['lead_time_days'], $fr ? 'jours' : 'days',
-                $fr ? 'achats' : 'purchases', $this->dt($total),
-                $fr ? 'payé' : 'paid', $this->dt($paid),
-                $fr ? 'nous devons' : 'we owe', $this->dt(max($total - $paid, 0))
-            );
+        if ($seeCustomers) {
+            // ── Customers ──
+            $out[] = '';
+            $out[] = $fr
+                ? 'CLIENTS (reste dû = achats − paiements) :'
+                : 'CUSTOMERS (outstanding = purchases − payments):';
+            if (!$customers) $out[] = '- ' . $none;
+            foreach ($customers as $c) {
+                $total = $this->num($c['total_purchases']);
+                $paid = $this->num($c['total_paid']);
+                $balance = $total - $paid;
+                $limit = $this->num($c['credit_limit']);
+
+                $line = sprintf(
+                    '- %s | %s %s | %s %s | %s %s | %s %s | %s %s | %d %s | %s %s',
+                    $c['name'],
+                    $fr ? 'tél' : 'phone', $c['phone'] ?: '—',
+                    $fr ? 'achats' : 'purchases', $this->dt($total),
+                    $fr ? 'payé' : 'paid', $this->dt($paid),
+                    $fr ? 'reste dû' : 'outstanding', $this->dt(max($balance, 0)),
+                    $fr ? 'plafond' : 'credit limit', $this->dt($limit),
+                    (int) $c['order_count'], $fr ? 'commandes' : 'orders',
+                    $fr ? 'dernier achat' : 'last purchase', $this->day($c['last_purchase'] ?? null)
+                );
+                if ($limit > 0 && $balance > $limit) {
+                    $line .= $fr ? ' | PLAFOND DÉPASSÉ' : ' | OVER CREDIT LIMIT';
+                }
+                $out[] = $line;
+            }
         }
 
-        // ── Recent sales ──
-        $out[] = '';
-        $out[] = $fr
-            ? 'VENTES RÉCENTES (' . self::RECENT_LIMIT . ' dernières) :'
-            : 'RECENT SALES (last ' . self::RECENT_LIMIT . '):';
-        if (!$sales) $out[] = '- ' . $none;
-        foreach ($sales as $s) {
-            $total = $this->num($s['total']);
-            $paid = $this->num($s['paid']);
-            $out[] = sprintf(
-                '- %s | %s | %s %s | %s %s | %s %s | %s',
-                $this->day($s['created_at']),
-                $s['customer_name'],
-                $fr ? 'total' : 'total', $this->dt($total),
-                $fr ? 'payé' : 'paid', $this->dt($paid),
-                $fr ? 'reste' : 'remaining', $this->dt(max($total - $paid, 0)),
-                $this->paymentStatus($total, $paid, $fr)
-            );
+        if ($seeSuppliers) {
+            // ── Suppliers ──
+            $out[] = '';
+            $out[] = $fr ? 'FOURNISSEURS :' : 'SUPPLIERS:';
+            if (!$suppliers) $out[] = '- ' . $none;
+            foreach ($suppliers as $s) {
+                $total = $this->num($s['total_purchases']);
+                $paid = $this->num($s['total_paid']);
+                $out[] = sprintf(
+                    '- %s | %s %s | %s %d %s | %s %s | %s %s | %s %s',
+                    $s['name'],
+                    $fr ? 'tél' : 'phone', $s['phone'] ?: '—',
+                    $fr ? 'délai' : 'lead time', (int) $s['lead_time_days'], $fr ? 'jours' : 'days',
+                    $fr ? 'achats' : 'purchases', $this->dt($total),
+                    $fr ? 'payé' : 'paid', $this->dt($paid),
+                    $fr ? 'nous devons' : 'we owe', $this->dt(max($total - $paid, 0))
+                );
+            }
         }
 
-        // ── Recent purchases ──
-        $out[] = '';
-        $out[] = $fr
-            ? 'ACHATS RÉCENTS (' . self::RECENT_LIMIT . ' derniers) :'
-            : 'RECENT PURCHASES (last ' . self::RECENT_LIMIT . '):';
-        if (!$purchases) $out[] = '- ' . $none;
-        foreach ($purchases as $p) {
-            $total = $this->num($p['total']);
-            $paid = $this->num($p['paid']);
-            $received = ($p['status'] ?? '') === 'received';
-            $out[] = sprintf(
-                '- %s | %s | %s %s | %s | %s %s | %s',
-                $this->day($p['created_at']),
-                $p['supplier_name'],
-                $fr ? 'total' : 'total', $this->dt($total),
-                $received ? ($fr ? 'REÇU' : 'RECEIVED') : ($fr ? 'EN ATTENTE DE LIVRAISON' : 'PENDING DELIVERY'),
-                $fr ? 'payé' : 'paid', $this->dt($paid),
-                $this->paymentStatus($total, $paid, $fr)
-            );
+        if ($seeSales) {
+            // ── Recent sales ──
+            $out[] = '';
+            $out[] = $fr
+                ? 'VENTES RÉCENTES (' . self::RECENT_LIMIT . ' dernières) :'
+                : 'RECENT SALES (last ' . self::RECENT_LIMIT . '):';
+            if (!$sales) $out[] = '- ' . $none;
+            foreach ($sales as $s) {
+                $total = $this->num($s['total']);
+                $paid = $this->num($s['paid']);
+                $out[] = sprintf(
+                    '- %s | %s | %s %s | %s %s | %s %s | %s',
+                    $this->day($s['created_at']),
+                    $s['customer_name'],
+                    $fr ? 'total' : 'total', $this->dt($total),
+                    $fr ? 'payé' : 'paid', $this->dt($paid),
+                    $fr ? 'reste' : 'remaining', $this->dt(max($total - $paid, 0)),
+                    $this->paymentStatus($total, $paid, $fr)
+                );
+            }
+        }
+
+        if ($seePurchases) {
+            // ── Recent purchases ──
+            $out[] = '';
+            $out[] = $fr
+                ? 'ACHATS RÉCENTS (' . self::RECENT_LIMIT . ' derniers) :'
+                : 'RECENT PURCHASES (last ' . self::RECENT_LIMIT . '):';
+            if (!$purchases) $out[] = '- ' . $none;
+            foreach ($purchases as $p) {
+                $total = $this->num($p['total']);
+                $paid = $this->num($p['paid']);
+                $received = ($p['status'] ?? '') === 'received';
+                $out[] = sprintf(
+                    '- %s | %s | %s %s | %s | %s %s | %s',
+                    $this->day($p['created_at']),
+                    $p['supplier_name'],
+                    $fr ? 'total' : 'total', $this->dt($total),
+                    $received ? ($fr ? 'REÇU' : 'RECEIVED') : ($fr ? 'EN ATTENTE DE LIVRAISON' : 'PENDING DELIVERY'),
+                    $fr ? 'payé' : 'paid', $this->dt($paid),
+                    $this->paymentStatus($total, $paid, $fr)
+                );
+            }
         }
 
         return implode("\n", $out);

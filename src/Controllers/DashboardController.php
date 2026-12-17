@@ -8,7 +8,8 @@ class DashboardController extends BaseController {
         $claims = $this->authorize('view_dashboard');
         echo json_encode((new DashboardRepository())->getSummary(
             $claims['tenant_id'],
-            DashboardRepository::trendDays($_GET['trend_days'] ?? 30)
+            DashboardRepository::trendDays($_GET['trend_days'] ?? 30),
+            $claims['role'] ?? ''
         ));
     }
 }

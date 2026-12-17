@@ -14,12 +14,13 @@ class AiConversationRepository {
         return ['id' => $id, 'question' => $question, 'answer' => $answer];
     }
 
-    public function findAllByTenant(string $tenantId): array {
+    public function findAllByTenant(string $tenantId, ?string $userId = null): array {
         $pdo = Database::connect();
         $stmt = $pdo->prepare(
-            'SELECT * FROM ai_conversations WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50'
+            'SELECT * FROM ai_conversations WHERE tenant_id = ?' . ($userId !== null ? ' AND user_id = ?' : '')
+            . ' ORDER BY created_at DESC LIMIT 50'
         );
-        $stmt->execute([$tenantId]);
+        $stmt->execute($userId !== null ? [$tenantId, $userId] : [$tenantId]);
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 }

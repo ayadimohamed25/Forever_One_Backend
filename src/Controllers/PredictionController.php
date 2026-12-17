@@ -18,7 +18,9 @@ class PredictionController extends BaseController {
 
     public function customerScoring(): void {
         header('Content-Type: application/json');
-        $claims = $this->authorize('view_insights');
+        $this->authorize('view_insights');
+        // Customer names and balances: only for roles that may see customers.
+        $claims = $this->authorize('view_customers');
         echo json_encode((new PredictionRepository())->customerScoring($claims['tenant_id']));
     }
 }

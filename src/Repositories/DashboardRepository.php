@@ -9,11 +9,11 @@ class DashboardRepository {
         return in_array($days, [7, 30, 90, 365], true) ? $days : 30;
     }
 
-    public function getSummary(string $tenantId, int $trendDays = 30): array {
+    public function getSummary(string $tenantId, int $trendDays = 30, string $role = 'admin'): array {
         $pdo = Database::connect();
         $trendDays = self::trendDays($trendDays);
 
-        return [
+        return self::forRole([
             'kpis' => $this->kpis($pdo, $tenantId),
             'trend_days' => $trendDays,
             'sales_trend' => $this->salesTrend($pdo, $tenantId, $trendDays, 0),
@@ -21,8 +21,54 @@ class DashboardRepository {
             'sales_trend_previous' => $this->salesTrend($pdo, $tenantId, $trendDays, 1),
             'top_products' => $this->topProducts($pdo, $tenantId),
             'alerts' => $this->alerts($pdo, $tenantId),
-            'recent_activity' => $this->recentActivity($pdo, $tenantId),
+            'recent_activity' => $this->recentActivity($pdo, $tenantId, $role),
+        ], $role);
+    }
+
+    /// Keeps only what [$role] may see: a role never receives a figure, a
+    /// chart, an alert or an activity row for a part of the business it
+    /// cannot open (the app hides those cards; the API does not send them).
+    public static function forRole(array $summary, string $role): array {
+        $can = fn(string $p) => \App\Core\Permissions::can($role, $p);
+
+        $kpiPermission = [
+            'revenue_total' => 'view_sales',
+            'revenue_this_month' => 'view_sales',
+            'revenue_prev_month' => 'view_sales',
+            'revenue_growth_percent' => 'view_sales',
+            'sales_count_this_month' => 'view_sales',
+            'receivables' => 'view_customers',
+            'payables' => 'view_suppliers',
+            'stock_value' => 'manage_products',
+            'low_stock_count' => 'view_products',
         ];
+        foreach ($kpiPermission as $key => $permission) {
+            if (!$can($permission)) unset($summary['kpis'][$key]);
+        }
+
+        if (!$can('view_sales')) {
+            $summary['sales_trend'] = [];
+            $summary['sales_trend_previous'] = [];
+            $summary['top_products'] = [];
+        }
+
+        $alertPermission = [
+            'low_stock' => 'view_products',
+            'credit_exceeded' => 'view_customers',
+            'overdue_payment' => 'manage_payments',
+        ];
+        $summary['alerts'] = array_values(array_filter(
+            $summary['alerts'],
+            fn($a) => $can($alertPermission[$a['type']] ?? 'view_sales')
+        ));
+
+        $activityPermission = ['sale' => 'view_sales', 'purchase' => 'view_purchases'];
+        $summary['recent_activity'] = array_values(array_filter(
+            $summary['recent_activity'],
+            fn($r) => $can($activityPermission[$r['kind']] ?? 'view_sales')
+        ));
+
+        return $summary;
     }
 
     // ---------- KPIs with period comparison ----------
@@ -299,23 +345,25 @@ class DashboardRepository {
 
     // ---------- Recent activity ----------
 
-    private function recentActivity(\PDO $pdo, string $tenantId): array {
-        $stmt = $pdo->prepare(
-            "SELECT 'sale' AS kind, s.id, c.name AS label, s.total AS amount, s.created_at,
+    private function recentActivity(\PDO $pdo, string $tenantId, string $role): array {
+        // Only the kinds the role may see, chosen before the LIMIT so a stock
+        // manager still gets eight purchases, not the purchases among eight rows.
+        $sales = \App\Core\Permissions::can($role, 'view_sales');
+        $purchases = \App\Core\Permissions::can($role, 'view_purchases');
+        if (!$sales && !$purchases) return [];
+        $saleSql = "SELECT 'sale' AS kind, s.id, c.name AS label, s.total AS amount, s.created_at,
                     COALESCE((SELECT SUM(pa.amount) FROM payments pa WHERE pa.sale_id = s.id), 0) AS paid,
                     s.due_date, NULL AS purchase_status, NULL AS expected_date
              FROM sales s JOIN customers c ON c.id = s.customer_id
-             WHERE s.tenant_id = ?
-             UNION ALL
-             SELECT 'purchase' AS kind, p.id, su.name AS label, p.total AS amount, p.created_at,
+             WHERE s.tenant_id = ?";
+        $purchaseSql = "SELECT 'purchase' AS kind, p.id, su.name AS label, p.total AS amount, p.created_at,
                     COALESCE((SELECT SUM(pa.amount) FROM payments pa WHERE pa.purchase_id = p.id), 0) AS paid,
                     NULL AS due_date, p.status AS purchase_status, p.expected_date
              FROM purchases p JOIN suppliers su ON su.id = p.supplier_id
-             WHERE p.tenant_id = ?
-             ORDER BY created_at DESC
-             LIMIT 8"
-        );
-        $stmt->execute([$tenantId, $tenantId]);
+             WHERE p.tenant_id = ?";
+        $parts = array_filter([$sales ? $saleSql : null, $purchases ? $purchaseSql : null]);
+        $stmt = $pdo->prepare(implode(' UNION ALL ', $parts) . ' ORDER BY created_at DESC LIMIT 8');
+        $stmt->execute(array_fill(0, count($parts), $tenantId));
 
         return array_map(fn($r) => [
             'kind' => $r['kind'],

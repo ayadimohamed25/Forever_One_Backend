@@ -4,6 +4,17 @@ use App\Repositories\ProductRepository;
 use App\Services\AuditService;
 
 class ProductController extends BaseController {
+    /// What a product shows to [$role]: cost, the default supplier and the
+    /// purchase unit belong to the roles that manage products (the owner's
+    /// margin is not for the sales counter).
+    private static function forRole(array $product, string $role): array {
+        if (!\App\Core\Permissions::can($role, 'manage_products')) {
+            unset($product['cost'], $product['default_supplier_id'], $product['supplier_name'],
+                  $product['purchase_unit'], $product['units_per_purchase']);
+        }
+        return $product;
+    }
+
     public function index(): void {
         header('Content-Type: application/json');
         $claims = $this->authorize('view_products');
@@ -15,7 +26,7 @@ class ProductController extends BaseController {
             isset($_GET['active_only']) && $_GET['active_only'] === '1'
         );
 
-        echo json_encode($products);
+        echo json_encode(array_map(fn($p) => self::forRole($p, $claims['role'] ?? ''), $products));
     }
 
     public function show(): void {
@@ -33,7 +44,7 @@ class ProductController extends BaseController {
         }
 
         echo json_encode([
-            'product' => $product,
+            'product' => self::forRole($product, $claims['role'] ?? ''),
             'stock_history' => $repo->stockHistory($claims['tenant_id'], $id),
         ]);
     }
