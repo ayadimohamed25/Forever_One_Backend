@@ -12,6 +12,7 @@ class NumberService {
     private const KINDS = [
         'sale'     => ['table' => 'sales',     'column' => 'number', 'prefix' => 'FAC', 'yearly' => true,  'pad' => 4],
         'purchase' => ['table' => 'purchases', 'column' => 'number', 'prefix' => 'BC',  'yearly' => true,  'pad' => 4],
+        'credit_note' => ['table' => 'sales',  'column' => 'credit_note_number', 'prefix' => 'AV', 'yearly' => true, 'pad' => 4],
         'product'  => ['table' => 'products',  'column' => 'sku',    'prefix' => 'PRD', 'yearly' => false, 'pad' => 3],
     ];
 

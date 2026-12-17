@@ -25,8 +25,10 @@ class AiContextRepository {
         $products  = $seeProducts ? (new ProductRepository())->findAllByTenant($tenantId) : [];
         $customers = $seeCustomers ? (new CustomerRepository())->findAllByTenant($tenantId) : [];
         $suppliers = $seeSuppliers ? (new SupplierRepository())->findAllByTenant($tenantId) : [];
-        $sales     = $seeSales ? array_slice((new SaleRepository())->findAllByTenant($tenantId), 0, self::RECENT_LIMIT) : [];
-        $purchases = $seePurchases ? array_slice((new PurchaseRepository())->findAllByTenant($tenantId), 0, self::RECENT_LIMIT) : [];
+        // Cancelled invoices and orders are not business the Copilot talks about.
+        $live      = fn(array $rows) => array_values(array_filter($rows, fn($r) => ($r['status'] ?? '') !== 'cancelled'));
+        $sales     = $seeSales ? array_slice($live((new SaleRepository())->findAllByTenant($tenantId)), 0, self::RECENT_LIMIT) : [];
+        $purchases = $seePurchases ? array_slice($live((new PurchaseRepository())->findAllByTenant($tenantId)), 0, self::RECENT_LIMIT) : [];
 
         $out = [];
         $out[] = $this->instructions($fr);
@@ -84,7 +86,7 @@ class AiContextRepository {
         // Revenue this month vs the same day range last month (same rule as the dashboard).
         $pdo = \App\Config\Database::connect();
         $q = function (string $where) use ($pdo, $tenantId): array {
-            $st = $pdo->prepare("SELECT COALESCE(SUM(total),0), COUNT(*) FROM sales WHERE tenant_id = ? AND $where");
+            $st = $pdo->prepare("SELECT COALESCE(SUM(subtotal_ht),0), COUNT(*) FROM sales WHERE tenant_id = ? AND status <> 'cancelled' AND $where");
             $st->execute([$tenantId]);
             $r = $st->fetch(\PDO::FETCH_NUM);
             return [(float) $r[0], (int) $r[1]];
@@ -97,7 +99,7 @@ class AiContextRepository {
         $out[] = '';
         $out[] = $fr ? 'SYNTHÈSE :' : 'SUMMARY:';
         if ($seeSales) {
-            $out[] = ($fr ? "- Chiffre d'affaires du mois : " : '- Revenue this month: ') . $this->dt($revNow)
+            $out[] = ($fr ? "- Chiffre d'affaires HT du mois (hors TVA) : " : '- Revenue this month, excluding VAT: ') . $this->dt($revNow)
                 . ($fr ? " ($cntNow ventes ; mois dernier sur la même période : " : " ($cntNow sales; last month same period: ")
                 . $this->dt($revPrev) . ", $cntPrev " . ($fr ? 'ventes ; variation ' : 'sales; change ') . $change . ')';
         }

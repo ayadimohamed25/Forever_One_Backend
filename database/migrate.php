@@ -74,4 +74,30 @@ if (!hasIndex($pdo, 'products', 'uniq_sku')) {
     echo "products: unique code index added\n";
 }
 
+// 2026-12-17  Cancelling instead of deleting
+//   - a cancelled sale keeps its FAC number and gets a credit note number
+//     (AV-YYYY-NNNN, own counter); a cancelled purchase keeps its BC number.
+//   - who / when / why, and a "return" stock movement type.
+foreach (['sales' => true, 'purchases' => false] as $table => $creditNote) {
+    foreach (['cancelled_at' => 'DATETIME NULL', 'cancelled_by' => 'CHAR(36) NULL', 'cancel_reason' => 'VARCHAR(500) NULL'] as $col => $def) {
+        if (!hasColumn($pdo, $table, $col)) {
+            $pdo->exec("ALTER TABLE $table ADD COLUMN $col $def");
+            echo "$table.$col added\n";
+        }
+    }
+    if ($creditNote && !hasColumn($pdo, $table, 'credit_note_number')) {
+        $pdo->exec("ALTER TABLE $table ADD COLUMN credit_note_number VARCHAR(30) NULL");
+        echo "$table.credit_note_number added\n";
+    }
+    if ($creditNote && !hasIndex($pdo, $table, 'uniq_credit_note')) {
+        $pdo->exec("ALTER TABLE $table ADD UNIQUE KEY uniq_credit_note (tenant_id, credit_note_number)");
+        echo "$table: unique credit note index added\n";
+    }
+}
+$type = $pdo->query("SELECT COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'stock_movements' AND COLUMN_NAME = 'type'")->fetchColumn();
+if (!str_contains((string) $type, "'return'")) {
+    $pdo->exec("ALTER TABLE stock_movements MODIFY COLUMN type ENUM('in','out','transfer','correction','return') NOT NULL");
+    echo "stock_movements.type: return added\n";
+}
+
 echo "Database up to date\n";

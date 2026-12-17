@@ -150,7 +150,7 @@ class PurchaseRepository {
             $stmt->execute([$id, $tenantId]);
             $purchase = $stmt->fetch(\PDO::FETCH_ASSOC);
 
-            if (!$purchase || $purchase['status'] === 'received') {
+            if (!$purchase || $purchase['status'] === 'received' || $purchase['status'] === 'cancelled') {
                 $pdo->rollBack();
                 return false;
             }
@@ -218,36 +218,50 @@ class PurchaseRepository {
         return (int) $stmt->fetchColumn() > 0;
     }
 
-    /// Deletes the purchase and removes the stock it brought in,
-    /// so inventory stays truthful.
-    public function delete(string $tenantId, string $id): bool {
+    /// Cancels a purchase: it stays, keeps its number and is marked
+    /// cancelled. If the goods were already received, the stock they brought
+    /// in leaves again through "out" movements added next to the original
+    /// "in" ones (nothing is removed from the history).
+    /// Throws \DomainException: NOT_FOUND, ALREADY_CANCELLED, PURCHASE_HAS_PAYMENTS.
+    public function cancel(string $tenantId, string $id, string $userId, string $reason): array {
         $pdo = Database::connect();
         $pdo->beginTransaction();
 
         try {
-            $stmt = $pdo->prepare(
-                'SELECT id FROM purchases WHERE id = ? AND tenant_id = ?'
-            );
+            $stmt = $pdo->prepare('SELECT * FROM purchases WHERE id = ? AND tenant_id = ? FOR UPDATE');
             $stmt->execute([$id, $tenantId]);
-            if (!$stmt->fetchColumn()) {
-                $pdo->rollBack();
-                return false;
+            $purchase = $stmt->fetch(\PDO::FETCH_ASSOC);
+            if (!$purchase) throw new \DomainException('NOT_FOUND');
+            if ($purchase['status'] === 'cancelled') throw new \DomainException('ALREADY_CANCELLED');
+            if ($this->hasPayments($id)) throw new \DomainException('PURCHASE_HAS_PAYMENTS');
+
+            $pdo->prepare(
+                "UPDATE purchases SET status = 'cancelled', cancelled_at = NOW(),
+                        cancelled_by = ?, cancel_reason = ?
+                 WHERE id = ? AND tenant_id = ?"
+            )->execute([$userId, $reason, $id, $tenantId]);
+
+            if ($purchase['status'] === 'received') {
+                $stmt = $pdo->prepare(
+                    "SELECT product_id, warehouse_id, quantity FROM stock_movements
+                     WHERE tenant_id = ? AND note = ? AND type = 'in'"
+                );
+                $stmt->execute([$tenantId, "Purchase $id"]);
+                $insert = $pdo->prepare(
+                    "INSERT INTO stock_movements (id, tenant_id, product_id, warehouse_id, type, quantity, note)
+                     VALUES (?, ?, ?, ?, 'out', ?, ?)"
+                );
+                foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $m) {
+                    $insert->execute([
+                        Uuid::generate(), $tenantId, $m['product_id'], $m['warehouse_id'], $m['quantity'],
+                        "Return · {$purchase['number']} cancelled",
+                    ]);
+                }
             }
 
-            $stmt = $pdo->prepare(
-                'DELETE FROM stock_movements WHERE tenant_id = ? AND note = ?'
-            );
-            $stmt->execute([$tenantId, "Purchase $id"]);
-
-            $stmt = $pdo->prepare('DELETE FROM purchase_lines WHERE purchase_id = ?');
-            $stmt->execute([$id]);
-
-            $stmt = $pdo->prepare('DELETE FROM purchases WHERE id = ? AND tenant_id = ?');
-            $stmt->execute([$id, $tenantId]);
-
             $pdo->commit();
-            return true;
-        } catch (\Exception $e) {
+            return $purchase;
+        } catch (\Throwable $e) {
             $pdo->rollBack();
             throw $e;
         }

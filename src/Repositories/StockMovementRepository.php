@@ -25,7 +25,7 @@ class StockMovementRepository {
     public function currentStock(string $tenantId, string $productId, string $warehouseId): int {
         $pdo = Database::connect();
         $stmt = $pdo->prepare(
-            "SELECT COALESCE(SUM(CASE WHEN type = 'in' THEN quantity
+            "SELECT COALESCE(SUM(CASE WHEN type IN ('in','return') THEN quantity
                                        WHEN type = 'out' THEN -quantity
                                        ELSE 0 END), 0) as stock
              FROM stock_movements

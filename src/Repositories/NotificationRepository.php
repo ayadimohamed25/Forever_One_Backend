@@ -151,7 +151,7 @@ class NotificationRepository {
     private function stock(\PDO $pdo, string $tenantId): array {
         $stmt = $pdo->prepare(
             "SELECT pr.id, pr.name, pr.min_threshold,
-                    COALESCE(SUM(CASE WHEN sm.type='in' THEN sm.quantity
+                    COALESCE(SUM(CASE WHEN sm.type IN ('in','return') THEN sm.quantity
                                       WHEN sm.type='out' THEN -sm.quantity
                                       ELSE 0 END), 0) AS current_stock
              FROM products pr

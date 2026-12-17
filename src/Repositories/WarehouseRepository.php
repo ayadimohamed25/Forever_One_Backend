@@ -9,14 +9,14 @@ class WarehouseRepository {
     private function baseSelect(): string {
         return "SELECT w.*,
                        COALESCE((
-                           SELECT SUM(CASE WHEN sm.type='in'  THEN sm.quantity
+                           SELECT SUM(CASE WHEN sm.type IN ('in','return')  THEN sm.quantity
                                            WHEN sm.type='out' THEN -sm.quantity
                                            ELSE 0 END)
                            FROM stock_movements sm WHERE sm.warehouse_id = w.id
                        ), 0) AS total_units,
                        COALESCE((
                            SELECT SUM(
-                               CASE WHEN sm2.type='in'  THEN sm2.quantity
+                               CASE WHEN sm2.type IN ('in','return')  THEN sm2.quantity
                                     WHEN sm2.type='out' THEN -sm2.quantity
                                     ELSE 0 END * p.cost)
                            FROM stock_movements sm2

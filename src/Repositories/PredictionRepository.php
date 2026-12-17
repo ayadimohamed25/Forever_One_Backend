@@ -8,7 +8,7 @@ class PredictionRepository {
 
         $stmt = $pdo->prepare(
             "SELECT p.id, p.name, p.min_threshold,
-                    COALESCE(SUM(CASE WHEN sm.type='in' THEN sm.quantity
+                    COALESCE(SUM(CASE WHEN sm.type IN ('in','return') THEN sm.quantity
                                       WHEN sm.type='out' THEN -sm.quantity ELSE 0 END), 0) as current_stock
              FROM products p
              LEFT JOIN stock_movements sm ON sm.product_id = p.id
@@ -26,7 +26,7 @@ class PredictionRepository {
                         GREATEST(DATEDIFF(NOW(), MIN(s.created_at)), 1) as days_span
                  FROM sale_lines sl
                  JOIN sales s ON s.id = sl.sale_id
-                 WHERE s.tenant_id = ? AND sl.product_id = ?
+                 WHERE s.tenant_id = ? AND s.status <> 'cancelled' AND sl.product_id = ?
                    AND s.created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)"
             );
             $stmt->execute([$tenantId, $p['id']]);
@@ -81,7 +81,7 @@ class PredictionRepository {
                     COALESCE(DATEDIFF(NOW(), MAX(s.created_at)), 9999) as days_since_sale
              FROM products p
              LEFT JOIN sale_lines sl ON sl.product_id = p.id
-             LEFT JOIN sales s ON s.id = sl.sale_id AND s.tenant_id = ?
+             LEFT JOIN sales s ON s.id = sl.sale_id AND s.tenant_id = ? AND s.status <> 'cancelled'
              WHERE p.tenant_id = ?
              GROUP BY p.id, p.name
              HAVING days_since_sale >= ?
@@ -115,25 +115,25 @@ class PredictionRepository {
         // something left to pay; days late counts from that due date.
         $stmt = $pdo->prepare(
             "SELECT c.id, c.name, c.phone, c.credit_limit,
-                    COALESCE(SUM(s.total), 0) as total_sales,
+                    COALESCE(SUM(CASE WHEN s.status <> 'cancelled' THEN s.total END), 0) as total_sales,
                     COALESCE((SELECT SUM(pay.amount) FROM payments pay
                               JOIN sales s2 ON s2.id = pay.sale_id
                               WHERE s2.customer_id = c.id), 0) as total_paid,
-                    MAX(s.created_at) as last_purchase,
-                    COALESCE(DATEDIFF(NOW(), MAX(s.created_at)), 9999) as days_since_purchase,
+                    MAX(CASE WHEN s.status <> 'cancelled' THEN s.created_at END) as last_purchase,
+                    COALESCE(DATEDIFF(NOW(), MAX(CASE WHEN s.status <> 'cancelled' THEN s.created_at END)), 9999) as days_since_purchase,
                     (SELECT COUNT(*) FROM sales s7
-                     WHERE s7.customer_id = c.id AND s7.due_date < CURDATE()
+                     WHERE s7.customer_id = c.id AND s7.status <> 'cancelled' AND s7.due_date < CURDATE()
                        AND s7.total - COALESCE((SELECT SUM(p7.amount) FROM payments p7
                                                 WHERE p7.sale_id = s7.id), 0) > 0.009) as overdue_count,
                     COALESCE((SELECT SUM(s8.total - COALESCE((SELECT SUM(p8.amount) FROM payments p8
                                                               WHERE p8.sale_id = s8.id), 0))
                               FROM sales s8
-                              WHERE s8.customer_id = c.id AND s8.due_date < CURDATE()
+                              WHERE s8.customer_id = c.id AND s8.status <> 'cancelled' AND s8.due_date < CURDATE()
                                 AND s8.total - COALESCE((SELECT SUM(p9.amount) FROM payments p9
                                                          WHERE p9.sale_id = s8.id), 0) > 0.009), 0) as overdue_amount,
                     COALESCE((SELECT MAX(DATEDIFF(CURDATE(), s10.due_date))
                               FROM sales s10
-                              WHERE s10.customer_id = c.id AND s10.due_date < CURDATE()
+                              WHERE s10.customer_id = c.id AND s10.status <> 'cancelled' AND s10.due_date < CURDATE()
                                 AND s10.total - COALESCE((SELECT SUM(p10.amount) FROM payments p10
                                                           WHERE p10.sale_id = s10.id), 0) > 0.009), 0) as max_days_late
              FROM customers c

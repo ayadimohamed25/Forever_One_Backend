@@ -76,23 +76,23 @@ class DashboardRepository {
     private function kpis(\PDO $pdo, string $tenantId): array {
         // Current month
         $stmt = $pdo->prepare(
-            "SELECT COALESCE(SUM(total), 0) FROM sales
-             WHERE tenant_id = ? AND created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')"
+            "SELECT COALESCE(SUM(subtotal_ht), 0) FROM sales
+             WHERE tenant_id = ? AND status <> 'cancelled' AND created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')"
         );
         $stmt->execute([$tenantId]);
         $revenueThisMonth = (float) $stmt->fetchColumn();
 
         // Previous month, same day range, so the comparison is fair mid-month
         $stmt = $pdo->prepare(
-            "SELECT COALESCE(SUM(total), 0) FROM sales
-             WHERE tenant_id = ?
+            "SELECT COALESCE(SUM(subtotal_ht), 0) FROM sales
+             WHERE tenant_id = ? AND status <> 'cancelled'
                AND created_at >= DATE_FORMAT(DATE_SUB(NOW(), INTERVAL 1 MONTH), '%Y-%m-01')
                AND created_at < DATE_SUB(NOW(), INTERVAL 1 MONTH)"
         );
         $stmt->execute([$tenantId]);
         $revenuePrevMonth = (float) $stmt->fetchColumn();
 
-        $stmt = $pdo->prepare('SELECT COALESCE(SUM(total), 0) FROM sales WHERE tenant_id = ?');
+        $stmt = $pdo->prepare("SELECT COALESCE(SUM(subtotal_ht), 0) FROM sales WHERE tenant_id = ? AND status <> 'cancelled'");
         $stmt->execute([$tenantId]);
         $revenueTotal = (float) $stmt->fetchColumn();
 
@@ -103,7 +103,7 @@ class DashboardRepository {
                  JOIN sales s2 ON s2.id = p.sale_id
                  WHERE s2.tenant_id = ?
              ), 0)
-             FROM sales s WHERE s.tenant_id = ?"
+             FROM sales s WHERE s.tenant_id = ? AND s.status <> 'cancelled'"
         );
         $stmt->execute([$tenantId, $tenantId]);
         $receivables = max(0, (float) $stmt->fetchColumn());
@@ -115,7 +115,7 @@ class DashboardRepository {
                  JOIN purchases pu2 ON pu2.id = p.purchase_id
                  WHERE pu2.tenant_id = ?
              ), 0)
-             FROM purchases pu WHERE pu.tenant_id = ?"
+             FROM purchases pu WHERE pu.tenant_id = ? AND pu.status <> 'cancelled'"
         );
         $stmt->execute([$tenantId, $tenantId]);
         $payables = max(0, (float) $stmt->fetchColumn());
@@ -124,7 +124,7 @@ class DashboardRepository {
         $stmt = $pdo->prepare(
             "SELECT COALESCE(SUM(stock * cost), 0) FROM (
                  SELECT pr.cost,
-                        COALESCE(SUM(CASE WHEN sm.type='in' THEN sm.quantity
+                        COALESCE(SUM(CASE WHEN sm.type IN ('in','return') THEN sm.quantity
                                           WHEN sm.type='out' THEN -sm.quantity
                                           ELSE 0 END), 0) AS stock
                  FROM products pr
@@ -138,7 +138,7 @@ class DashboardRepository {
 
         // Counts
         $stmt = $pdo->prepare(
-            "SELECT COUNT(*) FROM sales WHERE tenant_id = ?
+            "SELECT COUNT(*) FROM sales WHERE tenant_id = ? AND status <> 'cancelled'
                AND created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')"
         );
         $stmt->execute([$tenantId]);
@@ -165,7 +165,7 @@ class DashboardRepository {
         $stmt = $pdo->prepare(
             "SELECT COUNT(*) FROM (
                 SELECT pr.id, pr.min_threshold,
-                       COALESCE(SUM(CASE WHEN sm.type='in' THEN sm.quantity
+                       COALESCE(SUM(CASE WHEN sm.type IN ('in','return') THEN sm.quantity
                                          WHEN sm.type='out' THEN -sm.quantity
                                          ELSE 0 END), 0) AS current_stock
                 FROM products pr
@@ -189,9 +189,9 @@ class DashboardRepository {
             $start = date('Y-m-01', $firstMonth);
             $end = date('Y-m-01', strtotime($start . ' +12 months'));
             $stmt = $pdo->prepare(
-                "SELECT DATE_FORMAT(created_at, '%Y-%m-01') AS day, COALESCE(SUM(total), 0) AS revenue
+                "SELECT DATE_FORMAT(created_at, '%Y-%m-01') AS day, COALESCE(SUM(subtotal_ht), 0) AS revenue
                  FROM sales
-                 WHERE tenant_id = ? AND created_at >= ? AND created_at < ?
+                 WHERE tenant_id = ? AND status <> 'cancelled' AND created_at >= ? AND created_at < ?
                  GROUP BY DATE_FORMAT(created_at, '%Y-%m-01')"
             );
             $stmt->execute([$tenantId, $start, $end]);
@@ -214,9 +214,9 @@ class DashboardRepository {
         // sprintf('%+d') keeps the sign explicit; '--1 days' would mean yesterday.
         $end = date('Y-m-d', strtotime(date('Y-m-d') . ' ' . sprintf('%+d', 1 - $lastOffset) . ' days'));
         $stmt = $pdo->prepare(
-            "SELECT DATE(created_at) AS day, COALESCE(SUM(total), 0) AS revenue
+            "SELECT DATE(created_at) AS day, COALESCE(SUM(subtotal_ht), 0) AS revenue
              FROM sales
-             WHERE tenant_id = ? AND created_at >= ? AND created_at < ?
+             WHERE tenant_id = ? AND status <> 'cancelled' AND created_at >= ? AND created_at < ?
              GROUP BY DATE(created_at)"
         );
         $stmt->execute([$tenantId, $start, $end]);
@@ -244,7 +244,7 @@ class DashboardRepository {
              FROM sale_lines sl
              JOIN sales s ON s.id = sl.sale_id
              JOIN products p ON p.id = sl.product_id
-             WHERE s.tenant_id = ?
+             WHERE s.tenant_id = ? AND s.status <> 'cancelled'
              GROUP BY p.id, p.name
              ORDER BY revenue DESC
              LIMIT 5"
@@ -266,7 +266,7 @@ class DashboardRepository {
         // Products at or below threshold
         $stmt = $pdo->prepare(
             "SELECT pr.id, pr.name, pr.min_threshold,
-                    COALESCE(SUM(CASE WHEN sm.type='in' THEN sm.quantity
+                    COALESCE(SUM(CASE WHEN sm.type IN ('in','return') THEN sm.quantity
                                       WHEN sm.type='out' THEN -sm.quantity
                                       ELSE 0 END), 0) AS current_stock
              FROM products pr
@@ -292,7 +292,7 @@ class DashboardRepository {
         // Customers over their credit limit
         $stmt = $pdo->prepare(
             "SELECT c.id, c.name, c.credit_limit,
-                    COALESCE((SELECT SUM(s.total) FROM sales s WHERE s.customer_id = c.id), 0)
+                    COALESCE((SELECT SUM(s.total) FROM sales s WHERE s.customer_id = c.id AND s.status <> 'cancelled'), 0)
                   - COALESCE((SELECT SUM(pay.amount) FROM payments pay
                               JOIN sales s2 ON s2.id = pay.sale_id
                               WHERE s2.customer_id = c.id), 0) AS balance
@@ -320,7 +320,7 @@ class DashboardRepository {
                     COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid
              FROM sales s
              JOIN customers c ON c.id = s.customer_id
-             WHERE s.tenant_id = ?
+             WHERE s.tenant_id = ? AND s.status <> 'cancelled'
                AND s.due_date IS NOT NULL
                AND s.due_date < CURDATE()
              HAVING s.total - paid > 0.009
@@ -355,12 +355,12 @@ class DashboardRepository {
                     COALESCE((SELECT SUM(pa.amount) FROM payments pa WHERE pa.sale_id = s.id), 0) AS paid,
                     s.due_date, NULL AS purchase_status, NULL AS expected_date
              FROM sales s JOIN customers c ON c.id = s.customer_id
-             WHERE s.tenant_id = ?";
+             WHERE s.tenant_id = ? AND s.status <> 'cancelled'";
         $purchaseSql = "SELECT 'purchase' AS kind, p.id, su.name AS label, p.total AS amount, p.created_at,
                     COALESCE((SELECT SUM(pa.amount) FROM payments pa WHERE pa.purchase_id = p.id), 0) AS paid,
                     NULL AS due_date, p.status AS purchase_status, p.expected_date
              FROM purchases p JOIN suppliers su ON su.id = p.supplier_id
-             WHERE p.tenant_id = ?";
+             WHERE p.tenant_id = ? AND p.status <> 'cancelled'";
         $parts = array_filter([$sales ? $saleSql : null, $purchases ? $purchaseSql : null]);
         $stmt = $pdo->prepare(implode(' UNION ALL ', $parts) . ' ORDER BY created_at DESC LIMIT 8');
         $stmt->execute(array_fill(0, count($parts), $tenantId));

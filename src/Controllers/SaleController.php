@@ -73,9 +73,17 @@ class SaleController extends BaseController {
         }
 
         $repo = new SaleRepository();
-        if (!$repo->findById($claims['tenant_id'], $data['id'])) {
+        $sale = $repo->findById($claims['tenant_id'], $data['id']);
+        if (!$sale) {
             http_response_code(404);
             echo json_encode(['error' => 'NOT_FOUND']);
+            return;
+        }
+
+        // A cancelled invoice is closed: it keeps its number and its lines.
+        if (($sale['status'] ?? '') === 'cancelled') {
+            http_response_code(409);
+            echo json_encode(['error' => 'SALE_CANCELLED']);
             return;
         }
 
@@ -96,14 +104,22 @@ class SaleController extends BaseController {
         }
     }
 
-    public function destroy(): void {
+    /// Cancel a confirmed sale (admin and finance only). There is no delete:
+    /// an issued invoice number is never removed.
+    public function cancel(): void {
         header('Content-Type: application/json');
-        $claims = $this->authorize('manage_sales');
+        $claims = $this->authorize('cancel_sales');
         $data = $this->getJsonBody();
 
+        $reason = trim((string) ($data['reason'] ?? ''));
         if (empty($data['id'])) {
             http_response_code(422);
             echo json_encode(['error' => 'MISSING_FIELDS']);
+            return;
+        }
+        if (mb_strlen($reason) < 3) {
+            http_response_code(422);
+            echo json_encode(['error' => 'REASON_REQUIRED']);
             return;
         }
 
@@ -115,19 +131,22 @@ class SaleController extends BaseController {
             return;
         }
 
-        if ($repo->hasPayments($data['id'])) {
+        try {
+            $creditNote = $repo->cancel($claims['tenant_id'], $data['id'], $claims['user_id'], $reason);
+        } catch (\DomainException $e) {
             http_response_code(409);
-            echo json_encode(['error' => 'SALE_HAS_PAYMENTS']);
+            echo json_encode(['error' => $e->getMessage()]);
+            return;
+        } catch (\Throwable $e) {
+            http_response_code(500);
+            echo json_encode(['error' => 'CANCEL_FAILED']);
             return;
         }
 
-        try {
-            $repo->delete($claims['tenant_id'], $data['id']);
-            AuditService::log($claims['tenant_id'], $claims['user_id'], 'delete_sale', 'sale', $data['id'], ['total' => $sale['total']]);
-            echo json_encode(['status' => 'deleted']);
-        } catch (\Exception $e) {
-            http_response_code(500);
-            echo json_encode(['error' => 'DELETE_FAILED']);
-        }
+        AuditService::log($claims['tenant_id'], $claims['user_id'], 'cancel_sale', 'sale', $data['id'], [
+            'number' => $sale['number'], 'credit_note' => $creditNote,
+            'total' => $sale['total'], 'reason' => $reason,
+        ]);
+        echo json_encode(['status' => 'cancelled', 'credit_note_number' => $creditNote]);
     }
 }

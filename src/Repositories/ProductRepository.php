@@ -12,7 +12,7 @@ class ProductRepository {
                        cat.name  AS category_name,
                        cat.color AS category_color,
                        sup.name  AS supplier_name,
-                       COALESCE(SUM(CASE WHEN sm.type='in'  THEN sm.quantity
+                       COALESCE(SUM(CASE WHEN sm.type IN ('in','return')  THEN sm.quantity
                                          WHEN sm.type='out' THEN -sm.quantity
                                          ELSE 0 END), 0) AS current_stock
                 FROM products p

@@ -75,6 +75,9 @@ check('sales: no suppliers, purchases or stock value in the context',
     !str_contains($cc, 'SUPPLIERS:') && !str_contains($cc, 'RECENT PURCHASES') && !str_contains($cc, 'Stock value')
     && !str_contains($cc, 'Amount owed to suppliers') && str_contains($cc, 'Revenue this month'));
 check('admin: the full context', str_contains($ctx('admin'), 'SUPPLIERS:') && str_contains($ctx('admin'), 'RECENT SALES'));
+$cancelledNumber = $pdo->query("SELECT number FROM sales WHERE status = 'cancelled' LIMIT 1")->fetchColumn();
+check('the Copilot says revenue is excluding VAT', str_contains($ctx('admin'), 'excluding VAT'));
+check('...and does not list the cancelled sale', $cancelledNumber && !str_contains($ctx('admin'), $cancelledNumber));
 
 echo "Copilot offline answers\n";
 $local = fn(string $role, string $q) => (new LocalAnswerService())->answer($tenant, $q, 'en', $role);
@@ -134,13 +137,103 @@ if ($rep && $stock) {
     [$code, $made] = $call('POST', '/sales', $rep, $sale);
     check('...and it takes the next number', ($made['number'] ?? '') === sprintf('FAC-%s-%04d', date('Y'), count($numbers) + 1));
     check('sales rep completes a sale', $code === 201 && !empty($made['id']));
-    if (!empty($made['id'])) {
-        check('...and finds it as an invoice', $call('GET', '/sales/show?id=' . $made['id'], $rep)[0] === 200);
-        check('...and can delete it again (stock restored)', $call('POST', '/sales/delete', $rep, ['id' => $made['id']])[0] === 200);
-    }
+    $id = $made['id'] ?? null;
+    if ($id) check('...and finds it as an invoice', $call('GET', '/sales/show?id=' . $id, $rep)[0] === 200);
     check('stock manager cannot make a sale', $call('POST', '/sales', $stock, $sale)[0] === 403);
     check('stock manager cannot list sales or customers',
         $call('GET', '/sales', $stock)[0] === 403 && $call('GET', '/customers', $stock)[0] === 403);
+
+    // ── Cancelling (there is no delete) ──
+    echo "Cancelling a sale\n";
+    $adminTok = $login('admin@elbaraka.tn');
+    $finPw = 'Fin-' . bin2hex(random_bytes(6));
+    $call('POST', '/users', $adminTok, ['name' => 'Finance Test', 'first_name' => 'Finance', 'last_name' => 'Test',
+        'email' => 'finance@test.local', 'password' => $finPw, 'role' => 'finance']);
+    $fin = $call('POST', '/auth/login', null, ['email' => 'finance@test.local', 'password' => $finPw])[1]['token'] ?? null;
+    check('a finance user exists on the test API', (bool) $fin);
+
+    $stockOf = fn($pid) => (int) array_values(array_filter($call('GET', '/products', $adminTok)[1], fn($p) => $p['id'] === $pid))[0]['current_stock'];
+    $kpi = fn() => $call('GET', '/dashboard', $adminTok)[1]['kpis'];
+    $year = date('Y');
+
+    $kBefore = $kpi();
+    $stockBefore = $stockOf($product['id']);
+    [, $s2] = $call('POST', '/sales', $rep, $sale);
+    $s2id = $s2['id'];
+    $kAfterSale = $kpi();
+    check('revenue counts the sale WITHOUT VAT (excl. VAT)',
+        abs(($kAfterSale['revenue_this_month'] - $kBefore['revenue_this_month']) - (float) $s2['subtotal_ht']) < 0.011
+        && $s2['total'] > $s2['subtotal_ht']);
+    check('receivables count it with VAT',
+        abs(($kAfterSale['receivables'] - $kBefore['receivables']) - (float) $s2['total']) < 0.011);
+
+    check('sales rep cannot cancel a sale', $call('POST', '/sales/cancel', $rep, ['id' => $s2id, 'reason' => 'test'])[0] === 403);
+    check('stock manager cannot cancel a sale', $call('POST', '/sales/cancel', $stock, ['id' => $s2id, 'reason' => 'test'])[0] === 403);
+    check('a reason is required', $call('POST', '/sales/cancel', $fin, ['id' => $s2id])[0] === 422
+        && $call('POST', '/sales/cancel', $fin, ['id' => $s2id, 'reason' => '  '])[0] === 422);
+    check('deleting a sale is gone from the API', (function () use ($call, $adminTok, $s2id) {
+        $r = $call('POST', '/sales/delete', $adminTok, ['id' => $s2id]);
+        return ($r[1]['status'] ?? '') !== 'deleted' && $call('GET', '/sales/show?id=' . $s2id, $adminTok)[0] === 200;
+    })());
+
+    [$code, $done] = $call('POST', '/sales/cancel', $fin, ['id' => $s2id, 'reason' => 'Client a annulé']);
+    check('finance can cancel, with a reason', $code === 200 && ($done['status'] ?? '') === 'cancelled');
+    $expectedNote = sprintf('AV-%s-0002', $year); // the demo seed already holds AV-0001
+    check('...and gets the next credit note number (AV-YYYY-NNNN)', ($done['credit_note_number'] ?? '') === $expectedNote);
+    [, $shown] = $call('GET', '/sales/show?id=' . $s2id, $adminTok);
+    $sh = $shown['sale'] ?? $shown;
+    check('the sale keeps its FAC number and shows as cancelled',
+        ($sh['number'] ?? '') === $s2['number'] && ($sh['status'] ?? '') === 'cancelled'
+        && ($sh['credit_note_number'] ?? '') === $expectedNote && ($sh['cancel_reason'] ?? '') === 'Client a annulé');
+    check('the stock came back', $stockOf($product['id']) === $stockBefore);
+    $outs = (int) $pdo->query("SELECT COUNT(*) FROM stock_movements WHERE type = 'out' AND note = " . $pdo->quote("Sale $s2id"))->fetchColumn();
+    $rets = (int) $pdo->query("SELECT COUNT(*) FROM stock_movements WHERE type = 'return' AND note LIKE " . $pdo->quote('Return · ' . $s2['number'] . ' %'))->fetchColumn();
+    check('...through a visible return movement; the original out movement is still there', $outs === 1 && $rets === 1);
+    $kAfterCancel = $kpi();
+    check('a cancelled sale leaves revenue, receivables and the sales count',
+        abs($kAfterCancel['revenue_this_month'] - $kBefore['revenue_this_month']) < 0.011
+        && abs($kAfterCancel['receivables'] - $kBefore['receivables']) < 0.011
+        && $kAfterCancel['sales_count_this_month'] === $kBefore['sales_count_this_month']);
+    $audit = $pdo->query("SELECT details FROM audit_logs WHERE action = 'cancel_sale' AND entity_id = " . $pdo->quote($s2id))->fetchColumn();
+    check('the reason is in the audit log', $audit && str_contains($audit, 'Client a annulé') && str_contains($audit, $expectedNote));
+    check('cancelling twice is refused', $call('POST', '/sales/cancel', $fin, ['id' => $s2id, 'reason' => 'again'])[0] === 409);
+    check('a cancelled sale cannot be edited', $call('POST', '/sales/update', $adminTok, $sale + ['id' => $s2id])[0] === 409);
+    check('...or paid', $call('POST', '/payments', $adminTok, ['sale_id' => $s2id, 'amount' => 1, 'method' => 'cash'])[0] === 409);
+    $over = $pdo->query("SELECT COUNT(*) FROM sales WHERE status = 'cancelled' AND id = " . $pdo->quote($s2id))->fetchColumn();
+    check('the cancelled sale is still in the database', (int) $over === 1);
+
+    [, $s3] = $call('POST', '/sales', $rep, $sale);
+    $numbers = $pdo->query("SELECT CAST(SUBSTRING(number, 10) AS UNSIGNED) FROM sales WHERE number LIKE 'FAC-$year-%' ORDER BY 1")->fetchAll(PDO::FETCH_COLUMN);
+    check('invoice numbers stay gap-free after a cancel (the next sale follows)', $numbers === range(1, count($numbers)) && $s3['number'] === sprintf('FAC-%s-%04d', $year, count($numbers)));
+    $credits = $pdo->query("SELECT CAST(SUBSTRING(credit_note_number, 9) AS UNSIGNED) FROM sales WHERE credit_note_number IS NOT NULL ORDER BY 1")->fetchAll(PDO::FETCH_COLUMN);
+    check('credit note numbers are gap-free too', $credits === range(1, count($credits)));
+    $call('POST', '/payments', $rep, ['sale_id' => $s3['id'], 'amount' => 0.5, 'method' => 'cash']);
+    check('a sale with a payment cannot be cancelled', $call('POST', '/sales/cancel', $fin, ['id' => $s3['id'], 'reason' => 'oups'])[1]['error'] === 'SALE_HAS_PAYMENTS');
+
+    // ── Purchases: the same, without a credit note ──
+    echo "Cancelling a purchase\n";
+    $supplier = $call('GET', '/suppliers', $adminTok)[1][0]['id'];
+    $purchase = ['supplier_id' => $supplier, 'warehouse_id' => $whs[0]['id'],
+        'lines' => [['product_id' => $product['id'], 'quantity' => 10, 'unit_cost' => 1.0, 'vat_rate' => 19]]];
+    $stockPre = $stockOf($product['id']);
+    [, $pu] = $call('POST', '/purchases', $stock, $purchase);   // received on creation
+    check('a received purchase brings the stock in', $stockOf($product['id']) === $stockPre + 10);
+    check('stock manager cannot cancel a purchase', $call('POST', '/purchases/cancel', $stock, ['id' => $pu['id'], 'reason' => 'x y z'])[0] === 403);
+    check('...a reason is required', $call('POST', '/purchases/cancel', $fin, ['id' => $pu['id']])[0] === 422);
+    $call('POST', '/purchases/delete', $adminTok, ['id' => $pu['id']]);
+    check('deleting a purchase is gone from the API', $call('GET', '/purchases/show?id=' . $pu['id'], $adminTok)[0] === 200);
+    $stockMid = $stockOf($product['id']);
+    check('finance can cancel a purchase', $call('POST', '/purchases/cancel', $fin, ['id' => $pu['id'], 'reason' => 'Mauvaise commande'])[0] === 200);
+    check('...the stock goes back out through a visible movement', $stockOf($product['id']) === $stockMid - 10
+        && (int) $pdo->query("SELECT COUNT(*) FROM stock_movements WHERE type = 'in' AND note = " . $pdo->quote('Purchase ' . $pu['id']))->fetchColumn() === 1);
+    $pShown = $call('GET', '/purchases/show?id=' . $pu['id'], $adminTok)[1];
+    $pRow = $pShown['purchase'] ?? $pShown;
+    check('...it keeps its BC number, as cancelled', ($pRow['status'] ?? '') === 'cancelled' && ($pRow['number'] ?? '') === $pu['number']);
+    check('a cancelled purchase cannot be received or cancelled again',
+        $call('POST', '/purchases/receive', $stock, ['id' => $pu['id']])[0] === 409
+        && $call('POST', '/purchases/cancel', $fin, ['id' => $pu['id'], 'reason' => 'again'])[0] === 409);
+    $payablesCancelled = $kpi()['payables'];
+    check('...and it is out of the payables', $payablesCancelled <= $kBefore['payables'] + 0.011);
 }
 
 echo $failed ? "\n" . count($failed) . " failed\n" : "\nAll good\n";

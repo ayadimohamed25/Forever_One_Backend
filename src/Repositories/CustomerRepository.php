@@ -14,23 +14,23 @@ class CustomerRepository {
                            JOIN sales s2 ON s2.id = pay.sale_id
                            WHERE s2.customer_id = c.id
                        ), 0) AS total_paid,
-                       (SELECT MAX(s3.created_at) FROM sales s3 WHERE s3.customer_id = c.id) AS last_purchase,
-                       (SELECT COUNT(*) FROM sales s4 WHERE s4.customer_id = c.id) AS order_count,
+                       (SELECT MAX(s3.created_at) FROM sales s3 WHERE s3.customer_id = c.id AND s3.status <> 'cancelled') AS last_purchase,
+                       (SELECT COUNT(*) FROM sales s4 WHERE s4.customer_id = c.id AND s4.status <> 'cancelled') AS order_count,
                        -- Unpaid or partly paid invoices past their due date.
                        COALESCE((
                            SELECT SUM(s5.total - COALESCE((SELECT SUM(p5.amount) FROM payments p5 WHERE p5.sale_id = s5.id), 0))
                            FROM sales s5
-                           WHERE s5.customer_id = c.id AND s5.due_date < CURDATE()
+                           WHERE s5.customer_id = c.id AND s5.status <> 'cancelled' AND s5.due_date < CURDATE()
                              AND s5.total - COALESCE((SELECT SUM(p5.amount) FROM payments p5 WHERE p5.sale_id = s5.id), 0) > 0.009
                        ), 0) AS overdue_balance,
                        (
                            SELECT COUNT(*) FROM sales s6
-                           WHERE s6.customer_id = c.id AND s6.due_date < CURDATE()
+                           WHERE s6.customer_id = c.id AND s6.status <> 'cancelled' AND s6.due_date < CURDATE()
                              AND s6.total - COALESCE((SELECT SUM(p6.amount) FROM payments p6 WHERE p6.sale_id = s6.id), 0) > 0.009
                        ) AS overdue_count
                 FROM customers c
                 LEFT JOIN (
-                    SELECT id, customer_id, total FROM sales
+                    SELECT id, customer_id, total FROM sales WHERE status <> 'cancelled'
                 ) AS DISTINCT_SALES ON DISTINCT_SALES.customer_id = c.id
                 WHERE c.tenant_id = ?";
     }

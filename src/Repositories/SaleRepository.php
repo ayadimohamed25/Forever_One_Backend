@@ -242,38 +242,52 @@ class SaleRepository {
         }
     }
 
-    /// Deletes the sale and puts the stock back where it came from,
-    /// so inventory stays truthful.
-    public function delete(string $tenantId, string $id): bool {
+    /// Cancels a confirmed sale. The invoice stays, keeps its number and is
+    /// marked cancelled; it gets a credit note number (AV-YYYY-NNNN) from its
+    /// own counter, inside the same transaction. The stock comes back through
+    /// "return" movements added next to the original "out" ones: nothing in
+    /// the history is removed.
+    ///
+    /// Returns the credit note number, or throws \DomainException with
+    /// NOT_FOUND, ALREADY_CANCELLED or SALE_HAS_PAYMENTS.
+    public function cancel(string $tenantId, string $id, string $userId, string $reason): string {
         $pdo = Database::connect();
         $pdo->beginTransaction();
 
         try {
-            $stmt = $pdo->prepare(
-                'SELECT id FROM sales WHERE id = ? AND tenant_id = ?'
-            );
+            $stmt = $pdo->prepare('SELECT * FROM sales WHERE id = ? AND tenant_id = ? FOR UPDATE');
             $stmt->execute([$id, $tenantId]);
-            if (!$stmt->fetchColumn()) {
-                $pdo->rollBack();
-                return false;
-            }
+            $sale = $stmt->fetch(\PDO::FETCH_ASSOC);
+            if (!$sale) throw new \DomainException('NOT_FOUND');
+            if ($sale['status'] === 'cancelled') throw new \DomainException('ALREADY_CANCELLED');
+            if ($this->hasPayments($id)) throw new \DomainException('SALE_HAS_PAYMENTS');
 
-            // Remove the original "out" movements rather than adding
-            // compensating ones, so the history isn't cluttered.
+            $creditNote = NumberService::next($pdo, $tenantId, 'credit_note');
+            $pdo->prepare(
+                "UPDATE sales SET status = 'cancelled', credit_note_number = ?,
+                        cancelled_at = NOW(), cancelled_by = ?, cancel_reason = ?
+                 WHERE id = ? AND tenant_id = ?"
+            )->execute([$creditNote, $userId, $reason, $id, $tenantId]);
+
             $stmt = $pdo->prepare(
-                'DELETE FROM stock_movements WHERE tenant_id = ? AND note = ?'
+                "SELECT product_id, warehouse_id, quantity FROM stock_movements
+                 WHERE tenant_id = ? AND note = ? AND type = 'out'"
             );
             $stmt->execute([$tenantId, "Sale $id"]);
-
-            $stmt = $pdo->prepare('DELETE FROM sale_lines WHERE sale_id = ?');
-            $stmt->execute([$id]);
-
-            $stmt = $pdo->prepare('DELETE FROM sales WHERE id = ? AND tenant_id = ?');
-            $stmt->execute([$id, $tenantId]);
+            $insert = $pdo->prepare(
+                "INSERT INTO stock_movements (id, tenant_id, product_id, warehouse_id, type, quantity, note)
+                 VALUES (?, ?, ?, ?, 'return', ?, ?)"
+            );
+            foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $m) {
+                $insert->execute([
+                    Uuid::generate(), $tenantId, $m['product_id'], $m['warehouse_id'], $m['quantity'],
+                    "Return · {$sale['number']} cancelled ($creditNote)",
+                ]);
+            }
 
             $pdo->commit();
-            return true;
-        } catch (\Exception $e) {
+            return $creditNote;
+        } catch (\Throwable $e) {
             $pdo->rollBack();
             throw $e;
         }

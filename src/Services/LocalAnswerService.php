@@ -275,17 +275,17 @@ class LocalAnswerService {
 
         // ── This month against last month ──
         $stmt = $pdo->prepare(
-            "SELECT COALESCE(SUM(total), 0) AS total, COUNT(*) AS count
+            "SELECT COALESCE(SUM(subtotal_ht), 0) AS total, COUNT(*) AS count
              FROM sales
-             WHERE tenant_id = ? AND created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')"
+             WHERE tenant_id = ? AND status <> 'cancelled' AND created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')"
         );
         $stmt->execute([$tenantId]);
         $current = $stmt->fetch(\PDO::FETCH_ASSOC);
 
         $stmt = $pdo->prepare(
-            "SELECT COALESCE(SUM(total), 0) AS total, COUNT(*) AS count
+            "SELECT COALESCE(SUM(subtotal_ht), 0) AS total, COUNT(*) AS count
              FROM sales
-             WHERE tenant_id = ?
+             WHERE tenant_id = ? AND status <> 'cancelled'
                AND created_at >= DATE_FORMAT(NOW() - INTERVAL 1 MONTH, '%Y-%m-01')
                AND created_at <  DATE_FORMAT(NOW(), '%Y-%m-01')"
         );
@@ -334,8 +334,8 @@ class LocalAnswerService {
 
         if ($this->can('view_sales')) {
         $lines[] = $fr
-            ? "Ce mois-ci : **{$this->dt($currentTotal)}** sur **$currentCount ventes**."
-            : "This month: **{$this->dt($currentTotal)}** across **$currentCount sales**.";
+            ? "Ce mois-ci : **{$this->dt($currentTotal)} HT** sur **$currentCount ventes**."
+            : "This month: **{$this->dt($currentTotal)} excl. VAT** across **$currentCount sales**.";
 
         if ($previousTotal > 0.009) {
             $change = ($currentTotal - $previousTotal) / $previousTotal * 100;
@@ -343,8 +343,8 @@ class LocalAnswerService {
             $value = number_format(abs($change), 1, '.', '');
 
             $lines[] = $fr
-                ? "Mois dernier : **{$this->dt($previousTotal)}** sur **$previousCount ventes** — soit **$sign$value %** ce mois-ci."
-                : "Last month: **{$this->dt($previousTotal)}** across **$previousCount sales** — that is **$sign$value %** this month.";
+                ? "Mois dernier : **{$this->dt($previousTotal)} HT** sur **$previousCount ventes** — soit **$sign$value %** ce mois-ci."
+                : "Last month: **{$this->dt($previousTotal)} excl. VAT** across **$previousCount sales** — that is **$sign$value %** this month.";
         } else {
             $lines[] = $fr
                 ? 'Aucune vente le mois dernier, pas de comparaison possible.'

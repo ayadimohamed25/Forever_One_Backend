@@ -767,6 +767,35 @@ $pdo->exec(
      WHERE u.tenant_id = $t"
 );
 
+// One cancelled invoice, so the demo shows what a cancellation looks like:
+// the FAC number stays, the credit note is AV-YYYY-0001 and the stock comes
+// back through a visible "return" movement. An unpaid sale not yet due.
+$cancel = $pdo->query(
+    "SELECT s.id, s.number, s.created_at FROM sales s
+     WHERE s.tenant_id = $t AND s.status = 'confirmed' AND s.due_date >= CURDATE()
+       AND s.created_at < NOW() - INTERVAL 1 DAY
+       AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.sale_id = s.id)
+     ORDER BY s.created_at DESC LIMIT 1"
+)->fetch(PDO::FETCH_ASSOC);
+if ($cancel) {
+    $creditNote = 'AV-' . date('Y') . '-0001';
+    $pdo->prepare(
+        "UPDATE sales SET status = 'cancelled', credit_note_number = ?, cancelled_at = ?,
+                cancelled_by = ?, cancel_reason = ? WHERE id = ?"
+    )->execute([$creditNote, date('Y-m-d H:i:s', strtotime($cancel['created_at'] . ' +1 day')), $adminId,
+        'Le client a annulé sa commande', $cancel['id']]);
+    $outs = $pdo->query("SELECT product_id, warehouse_id, quantity FROM stock_movements
+                         WHERE tenant_id = $t AND note = " . $pdo->quote('Sale ' . $cancel['id']))->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($outs as $m) {
+        $moveStmt->execute([uuid(), $tenantId, $m['product_id'], $m['warehouse_id'], 'return', $m['quantity'],
+            "Return · {$cancel['number']} cancelled ($creditNote)", date('Y-m-d H:i:s', strtotime($cancel['created_at'] . ' +1 day'))]);
+    }
+    $auditStmt->execute([uuid(), $tenantId, $adminId, 'cancel_sale', 'sale', $cancel['id'],
+        json_encode(['number' => $cancel['number'], 'credit_note' => $creditNote, 'reason' => 'Le client a annulé sa commande'], JSON_UNESCAPED_UNICODE),
+        date('Y-m-d H:i:s', strtotime($cancel['created_at'] . ' +1 day'))]);
+    echo "Cancelled invoice  : {$cancel['number']} ($creditNote)\n";
+}
+
 // The document counters must agree with the numbers just written, or the
 // next real invoice would skip ahead (a gap in the numbering).
 $pdo->exec("DELETE FROM document_counters WHERE tenant_id = $t");
@@ -775,6 +804,13 @@ $pdo->exec(
      SELECT $t, 'sale', CAST(SUBSTRING(number, 5, 4) AS UNSIGNED),
             MAX(CAST(SUBSTRING(number, 10) AS UNSIGNED))
      FROM sales WHERE tenant_id = $t AND number REGEXP '^FAC-[0-9]{4}-[0-9]+$'
+     GROUP BY 3"
+);
+$pdo->exec(
+    "INSERT INTO document_counters (tenant_id, kind, year, `last`)
+     SELECT $t, 'credit_note', CAST(SUBSTRING(credit_note_number, 4, 4) AS UNSIGNED),
+            MAX(CAST(SUBSTRING(credit_note_number, 9) AS UNSIGNED))
+     FROM sales WHERE tenant_id = $t AND credit_note_number REGEXP '^AV-[0-9]{4}-[0-9]+$'
      GROUP BY 3"
 );
 $pdo->exec(

@@ -8,7 +8,7 @@ class SupplierRepository {
     private function baseSelect(): string {
         return "SELECT s.*,
                        COALESCE((
-                           SELECT SUM(p.total) FROM purchases p WHERE p.supplier_id = s.id
+                           SELECT SUM(p.total) FROM purchases p WHERE p.supplier_id = s.id AND p.status <> 'cancelled'
                        ), 0) AS total_purchases,
                        COALESCE((
                            SELECT SUM(pay.amount)
@@ -16,7 +16,7 @@ class SupplierRepository {
                            JOIN purchases p2 ON p2.id = pay.purchase_id
                            WHERE p2.supplier_id = s.id
                        ), 0) AS total_paid,
-                       (SELECT COUNT(*) FROM purchases p3 WHERE p3.supplier_id = s.id) AS order_count,
+                       (SELECT COUNT(*) FROM purchases p3 WHERE p3.supplier_id = s.id AND p3.status <> 'cancelled') AS order_count,
                        (SELECT MAX(p4.created_at) FROM purchases p4 WHERE p4.supplier_id = s.id) AS last_purchase,
                        (SELECT COUNT(*) FROM purchases p5
                         WHERE p5.supplier_id = s.id

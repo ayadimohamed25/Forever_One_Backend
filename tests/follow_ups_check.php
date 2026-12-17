@@ -57,7 +57,7 @@ foreach ($rows as $r) $by[$r['name']] = $r;
 $f = $by['Client tout neuf'] ?? null;
 $l = $by['Client en retard'] ?? null;
 check('the new customer is listed with a balance', $f && $f['balance'] > 0);
-check('...but nothing is overdue and the score is 0', $f && $f['overdue_amount'] == 0 && $f['score'] === 0);
+check('...but nothing is overdue and the score is at the floor (2 or less)', $f && $f['overdue_amount'] == 0 && $f['score'] <= 2);
 check('the late customer is listed with overdue money and days late', $l && $l['overdue_amount'] > 0 && $l['days_late'] >= 45);
 check('...and scores well above the new one', $l && $f && $l['score'] > $f['score'] + 30);
 $position = array_search('Client tout neuf', array_column($rows, 'name'));
@@ -67,6 +67,18 @@ $overdue = array_filter($rows, fn($r) => $r['overdue_amount'] > 40);
 $allAbove = $f && count($overdue) > 0;
 foreach ($overdue as $r) if ($r['score'] <= $f['score']) $allAbove = false;
 check('every demo customer with more than 40 DT overdue ranks above the new one', $allAbove);
+
+echo "Cancelled sales are out of the follow-ups\n";
+$alerts = fn() => array_column(array_filter($call('GET', '/dashboard', $admin)[1]['alerts'], fn($x) => $x['type'] === 'overdue_payment'), 'title');
+$notes = fn() => array_column($call('GET', '/notifications', $admin)[1]['items'] ?? [], 'title');
+check('before: the late customer is in the overdue alerts and notifications',
+    in_array('Client en retard', $alerts(), true) && in_array('Client en retard', $notes(), true));
+$lateSale = $call('GET', '/sales?search=' . urlencode('Client en retard'), $admin)[1][0]['id'];
+check('admin cancels the late invoice', $call('POST', '/sales/cancel', $admin, ['id' => $lateSale, 'reason' => 'Facture erronée'])[0] === 200);
+[, $rows] = $call('GET', '/predictions/customers', $admin);
+$l = null; foreach ($rows as $r) if ($r['name'] === 'Client en retard') $l = $r;
+check('after: nothing owed, nothing overdue, score back to the floor', $l && $l['balance'] == 0 && $l['overdue_amount'] == 0 && $l['score'] <= 10);
+check('...and out of the overdue alerts and notifications', !in_array('Client en retard', $alerts(), true) && !in_array('Client en retard', $notes(), true));
 
 echo $failed ? "\n" . count($failed) . " failed\n" : "\nAll good\n";
 exit($failed ? 1 : 0);

@@ -44,9 +44,16 @@ class PurchaseController extends BaseController {
         }
 
         $repo = new PurchaseRepository();
-        if (!$repo->findById($claims['tenant_id'], $data['id'])) {
+        $purchase = $repo->findById($claims['tenant_id'], $data['id']);
+        if (!$purchase) {
             http_response_code(404);
             echo json_encode(['error' => 'NOT_FOUND']);
+            return;
+        }
+
+        if (($purchase['status'] ?? '') === 'cancelled') {
+            http_response_code(409);
+            echo json_encode(['error' => 'PURCHASE_CANCELLED']);
             return;
         }
 
@@ -66,39 +73,40 @@ class PurchaseController extends BaseController {
         }
     }
 
-    public function destroy(): void {
+    /// Cancel a purchase (admin and finance only). There is no delete.
+    public function cancel(): void {
         header('Content-Type: application/json');
-        $claims = $this->authorize('manage_purchases');
+        $claims = $this->authorize('cancel_purchases');
         $data = $this->getJsonBody();
 
+        $reason = trim((string) ($data['reason'] ?? ''));
         if (empty($data['id'])) {
             http_response_code(422);
             echo json_encode(['error' => 'MISSING_FIELDS']);
             return;
         }
-
-        $repo = new PurchaseRepository();
-        $purchase = $repo->findById($claims['tenant_id'], $data['id']);
-        if (!$purchase) {
-            http_response_code(404);
-            echo json_encode(['error' => 'NOT_FOUND']);
-            return;
-        }
-
-        if ($repo->hasPayments($data['id'])) {
-            http_response_code(409);
-            echo json_encode(['error' => 'PURCHASE_HAS_PAYMENTS']);
+        if (mb_strlen($reason) < 3) {
+            http_response_code(422);
+            echo json_encode(['error' => 'REASON_REQUIRED']);
             return;
         }
 
         try {
-            $repo->delete($claims['tenant_id'], $data['id']);
-            AuditService::log($claims['tenant_id'], $claims['user_id'], 'delete_purchase', 'purchase', $data['id'], ['total' => $purchase['total']]);
-            echo json_encode(['status' => 'deleted']);
-        } catch (\Exception $e) {
+            $purchase = (new PurchaseRepository())->cancel($claims['tenant_id'], $data['id'], $claims['user_id'], $reason);
+        } catch (\DomainException $e) {
+            http_response_code($e->getMessage() === 'NOT_FOUND' ? 404 : 409);
+            echo json_encode(['error' => $e->getMessage()]);
+            return;
+        } catch (\Throwable $e) {
             http_response_code(500);
-            echo json_encode(['error' => 'DELETE_FAILED']);
+            echo json_encode(['error' => 'CANCEL_FAILED']);
+            return;
         }
+
+        AuditService::log($claims['tenant_id'], $claims['user_id'], 'cancel_purchase', 'purchase', $data['id'], [
+            'number' => $purchase['number'], 'total' => $purchase['total'], 'reason' => $reason,
+        ]);
+        echo json_encode(['status' => 'cancelled']);
     }
 
     public function store(): void {

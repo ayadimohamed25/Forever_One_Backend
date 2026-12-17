@@ -20,6 +20,17 @@ class PaymentController extends BaseController {
             return;
         }
 
+        // Nothing is paid against a cancelled sale or purchase.
+        $table = !empty($data['sale_id']) ? 'sales' : 'purchases';
+        $target = $data['sale_id'] ?? $data['purchase_id'];
+        $st = \App\Config\Database::connect()->prepare("SELECT status FROM $table WHERE id = ? AND tenant_id = ?");
+        $st->execute([$target, $claims['tenant_id']]);
+        if ($st->fetchColumn() === 'cancelled') {
+            http_response_code(409);
+            echo json_encode(['error' => 'DOCUMENT_CANCELLED']);
+            return;
+        }
+
         $repo = new PaymentRepository();
         $payment = $repo->create($claims['tenant_id'], $data);
         AuditService::log($claims['tenant_id'], $claims['user_id'], 'record_payment', 'payment', $payment['id'], ['amount' => $data['amount']]);
