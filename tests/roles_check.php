@@ -89,5 +89,60 @@ check('stock: stock and delivery alerts only', $types('stock') == ['out_of_stock
 check('sales: stock, payment and credit alerts, no deliveries',
     $types('commercial') == ['out_of_stock', 'low_stock', 'overdue_payment', 'credit_exceeded']);
 
+// ── Over HTTP: the sale flow, as each role ──
+// Needs Apache and the demo accounts. The sale made here is deleted again
+// (which puts the stock back), so the demo data is left as it was.
+echo "Sale flow over HTTP\n";
+preg_match("/DEMO_PASSWORD = '([^']*)'/", file_get_contents(__DIR__ . '/../database/seed_demo.php'), $m);
+$base = 'http://localhost/forever-one-backend/public/index.php/api/v1';
+$call = function (string $method, string $path, ?string $token, ?array $body = null) use ($base): array {
+    $ctx = stream_context_create(['http' => [
+        'method' => $method, 'ignore_errors' => true, 'timeout' => 20,
+        'header' => "Content-Type: application/json\r\n" . ($token ? "Authorization: Bearer $token\r\n" : ''),
+        'content' => $body ? json_encode($body) : '',
+    ]]);
+    $raw = @file_get_contents($base . $path, false, $ctx);
+    if ($raw === false) return [0, null];
+    preg_match('#HTTP/\S+ (\d+)#', $http_response_header[0] ?? '', $c);
+    return [(int) ($c[1] ?? 0), json_decode($raw, true)];
+};
+$login = fn(string $email) => $call('POST', '/auth/login', null, ['email' => $email, 'password' => $m[1]])[1]['token'] ?? null;
+$rep = $login('ventes@elbaraka.tn');
+$stock = $login('stock@elbaraka.tn');
+if (!$rep || !$stock) {
+    echo "  skip (Apache or the demo accounts are not available)\n";
+} else {
+    [$code, $whs] = $call('GET', '/warehouses', $rep);
+    check('sales rep can list warehouses', $code === 200 && is_array($whs) && count($whs) > 0);
+    check('...but only id, name and active (no stock, no value)',
+        $whs && !array_diff(array_keys($whs[0]), ['id', 'name', 'is_active']));
+    check('sales rep cannot create, edit or delete a warehouse',
+        $call('POST', '/warehouses', $rep, ['name' => 'x'])[0] === 403
+        && $call('POST', '/warehouses/update', $rep, ['id' => $whs[0]['id'], 'name' => 'x'])[0] === 403
+        && $call('POST', '/warehouses/delete', $rep, ['id' => $whs[0]['id']])[0] === 403);
+    [, $adminWhs] = $call('GET', '/warehouses', $login('admin@elbaraka.tn'));
+    check('admin still sees stock value per warehouse', isset($adminWhs[0]['stock_value']));
+    check('stock manager still sees stock and value', isset($call('GET', '/warehouses', $stock)[1][0]['stock_value']));
+
+    $customer = $call('GET', '/customers', $rep)[1][0]['id'] ?? null;
+    $product = null;
+    foreach ($call('GET', '/products', $rep)[1] as $p) if ((int) $p['current_stock'] > 5 && (int) $p['is_active']) { $product = $p; break; }
+    $sale = ['customer_id' => $customer, 'warehouse_id' => $whs[0]['id'], 'reference' => 'ROLES-CHECK',
+        'lines' => [['product_id' => $product['id'], 'quantity' => 1, 'unit_price' => (float) $product['price'], 'vat_rate' => (float) $product['vat_rate']]]];
+    // A sale left behind by an interrupted run is removed first.
+    foreach ($call('GET', '/sales?search=ROLES-CHECK', $rep)[1] ?? [] as $old) {
+        if (($old['reference'] ?? '') === 'ROLES-CHECK') $call('POST', '/sales/delete', $rep, ['id' => $old['id']]);
+    }
+    [$code, $made] = $call('POST', '/sales', $rep, $sale);
+    check('sales rep completes a sale', $code === 201 && !empty($made['id']));
+    if (!empty($made['id'])) {
+        check('...and finds it as an invoice', $call('GET', '/sales/show?id=' . $made['id'], $rep)[0] === 200);
+        check('...and can delete it again (stock restored)', $call('POST', '/sales/delete', $rep, ['id' => $made['id']])[0] === 200);
+    }
+    check('stock manager cannot make a sale', $call('POST', '/sales', $stock, $sale)[0] === 403);
+    check('stock manager cannot list sales or customers',
+        $call('GET', '/sales', $stock)[0] === 403 && $call('GET', '/customers', $stock)[0] === 403);
+}
+
 echo $failed ? "\n" . count($failed) . " failed\n" : "\nAll good\n";
 exit($failed ? 1 : 0);

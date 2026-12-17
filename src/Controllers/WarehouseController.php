@@ -8,7 +8,19 @@ class WarehouseController extends BaseController {
         header('Content-Type: application/json');
         $claims = $this->authorize('view_warehouses');
         $search = $_GET['search'] ?? null;
-        echo json_encode((new WarehouseRepository())->findAllByTenant($claims['tenant_id'], $search));
+        $rows = (new WarehouseRepository())->findAllByTenant($claims['tenant_id'], $search);
+
+        // view_warehouses alone (the sales rep, who picks a warehouse in New
+        // sale) gets the list of names; contents and value need
+        // view_warehouse_stock.
+        if (!\App\Core\Permissions::can($claims['role'] ?? '', 'view_warehouse_stock')) {
+            $rows = array_map(fn($w) => [
+                'id' => $w['id'],
+                'name' => $w['name'],
+                'is_active' => $w['is_active'],
+            ], $rows);
+        }
+        echo json_encode($rows);
     }
 
     public function store(): void {

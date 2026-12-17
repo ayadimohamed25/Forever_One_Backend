@@ -18,14 +18,14 @@ class Permissions {
             'view_sales', 'manage_sales',
             'view_purchases', 'manage_purchases',
             'view_payments', 'manage_payments',
-            'view_products', 'view_warehouses',
+            'view_products', 'view_warehouses', 'view_warehouse_stock',
             'use_ai', 'view_insights',
         ],
 
         'stock' => [
             'view_dashboard',
             'view_products', 'manage_products',
-            'view_warehouses', 'manage_warehouses',
+            'view_warehouses', 'view_warehouse_stock', 'manage_warehouses',
             'view_stock', 'manage_stock',
             'view_suppliers',
             'view_purchases', 'manage_purchases',
@@ -37,7 +37,8 @@ class Permissions {
             'view_dashboard',
             'view_customers', 'manage_customers',
             'view_sales', 'manage_sales',
-            'view_products', 'view_stock',
+            // The warehouse names only, to pick where a sale leaves from.
+            'view_products', 'view_stock', 'view_warehouses',
             'view_payments', 'manage_payments',
             'use_ai', 'view_insights',
         ],
@@ -51,7 +52,7 @@ class Permissions {
 
         'auditor' => [
             'view_dashboard', 'view_audit', 'view_reports',
-            'view_products', 'view_stock', 'view_warehouses',
+            'view_products', 'view_stock', 'view_warehouses', 'view_warehouse_stock',
             'view_customers', 'view_suppliers',
             'view_sales', 'view_purchases', 'view_payments',
             'view_insights',
