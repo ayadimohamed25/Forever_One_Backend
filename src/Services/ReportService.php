@@ -28,8 +28,8 @@ class ReportService {
             'coverage' => 'Coverage',
             'toOrder' => 'To order',
             'status' => 'Status',
-            'outOfStock' => 'OUT OF STOCK',
-            'soon' => 'Soon',
+            'outOfStock' => 'Out of stock',
+            'soon' => 'Low stock',
             'ok' => 'OK',
             'days' => 'days',
             'salesSection' => 'Recent sales',
@@ -39,6 +39,7 @@ class ReportService {
             'paid' => 'Paid',
             'partiallyPaid' => 'Partially paid',
             'unpaid' => 'Unpaid',
+            'overdue' => 'Overdue',
             'followUpSection' => 'Customers to follow up',
             'balanceDue' => 'Balance due',
             'score' => 'Score',
@@ -67,8 +68,8 @@ class ReportService {
             'coverage' => 'Couverture',
             'toOrder' => 'À commander',
             'status' => 'Statut',
-            'outOfStock' => 'RUPTURE',
-            'soon' => 'Bientôt',
+            'outOfStock' => 'Rupture',
+            'soon' => 'Stock faible',
             'ok' => 'OK',
             'days' => 'jours',
             'salesSection' => 'Ventes récentes',
@@ -78,6 +79,7 @@ class ReportService {
             'paid' => 'Payé',
             'partiallyPaid' => 'Partiellement payé',
             'unpaid' => 'Impayé',
+            'overdue' => 'En retard',
             'followUpSection' => 'Clients à relancer',
             'balanceDue' => 'Solde dû',
             'score' => 'Score',
@@ -96,9 +98,15 @@ class ReportService {
     public function generateDirectorReport(array $data, string $locale = 'en'): string {
         $this->t = self::TRANSLATIONS[$locale] ?? self::TRANSLATIONS['en'];
 
+        // Inter, the app's font, from resources/fonts (dompdf caches the
+        // converted metrics in storage/fonts).
+        $root = dirname(__DIR__, 2);
         $options = new Options();
         $options->set('isRemoteEnabled', false);
-        $options->set('defaultFont', 'DejaVu Sans');
+        $options->set('chroot', $root);
+        $options->set('fontDir', $root . '/storage/fonts');
+        $options->set('fontCache', $root . '/storage/fonts');
+        $options->set('defaultFont', 'Inter');
 
         $dompdf = new Dompdf($options);
         $dompdf->loadHtml($this->buildHtml($data), 'UTF-8');
@@ -120,8 +128,8 @@ class ReportService {
         $revenueText = $this->dt((float) $d['revenue']);
         $receivablesText = $this->dt($receivables);
         $payablesText = $this->dt((float) $d['payables']);
-        $receivablesClass = $receivables > 0.009 ? 'kpi-value text-danger' : 'kpi-value';
-        $alertsClass = $alerts > 0 ? 'kpi-value text-danger' : 'kpi-value';
+        $receivablesClass = $receivables > 0.009 ? 'kpi kpi-warning' : 'kpi';
+        $alertsClass = $alerts > 0 ? 'kpi kpi-danger' : 'kpi';
 
         $html = <<<HTML
 <!DOCTYPE html>
@@ -129,7 +137,7 @@ class ReportService {
 
 <div class="band">
   <table><tr>
-    <td style="width:56px"><div class="logo">&#8734;</div></td>
+    <td style="width:50px"><div class="logo">&#8734;</div></td>
     <td>
       <div class="brand">Forever One</div>
       <div class="band-sub">{$t['title']}</div>
@@ -145,9 +153,9 @@ class ReportService {
 
 <table class="kpis"><tr>
   <td class="kpi"><div class="kpi-label">{$t['revenue']}</div><div class="kpi-value">{$revenueText}</div></td>
-  <td class="kpi"><div class="kpi-label">{$t['receivables']}</div><div class="{$receivablesClass}">{$receivablesText}</div></td>
+  <td class="{$receivablesClass}"><div class="kpi-label">{$t['receivables']}</div><div class="kpi-value">{$receivablesText}</div></td>
   <td class="kpi"><div class="kpi-label">{$t['payables']}</div><div class="kpi-value">{$payablesText}</div></td>
-  <td class="kpi"><div class="kpi-label">{$t['stockAlerts']}</div><div class="{$alertsClass}">{$alerts}</div></td>
+  <td class="{$alertsClass}"><div class="kpi-label">{$t['stockAlerts']}</div><div class="kpi-value">{$alerts}</div></td>
 </tr></table>
 
 HTML;
@@ -202,7 +210,7 @@ HTML;
             $html .= "<tr><td colspan=\"4\" class=\"muted\">{$t['noData']}</td></tr>";
         }
         foreach ($d['recent_sales'] as $s) {
-            [$label, $class] = $this->paymentStatus((float) $s['total'], (float) $s['paid']);
+            [$label, $class] = $this->paymentStatus((float) $s['total'], (float) $s['paid'], $s['due_date'] ?? null);
             $html .= '<tr>'
                 . '<td class="nowrap">' . $this->day($s['created_at']) . '</td>'
                 . '<td>' . $this->e($s['customer_name']) . '</td>'
@@ -224,7 +232,7 @@ HTML;
             $anyToChase = true;
 
             $balance = (float) $c['balance'];
-            $balanceClass = $balance > 0.009 ? 'num text-danger' : 'num';
+            $balanceClass = $balance > 0.009 ? 'num text-strong' : 'num';
 
             $html .= '<tr>'
                 . '<td>' . $this->e($c['name']) . '</td>'
@@ -259,9 +267,12 @@ HTML;
         return [$this->t['ok'], 'success'];
     }
 
-    private function paymentStatus(float $total, float $paid): array {
+    /// Same rule and colours as the app's status pills: Paid green,
+    /// Overdue red, Partially paid blue, Unpaid amber.
+    private function paymentStatus(float $total, float $paid, ?string $dueDate = null): array {
         if ($total - $paid <= 0.009) return [$this->t['paid'], 'success'];
-        if ($paid > 0) return [$this->t['partiallyPaid'], 'warning'];
+        if ($dueDate && substr($dueDate, 0, 10) < date('Y-m-d')) return [$this->t['overdue'], 'danger'];
+        if ($paid > 0.009) return [$this->t['partiallyPaid'], 'info'];
         return [$this->t['unpaid'], 'warning'];
     }
 
@@ -286,7 +297,8 @@ HTML;
     }
 
     private function dt(float $value): string {
-        return number_format($value, 2, '.', '') . ' DT';
+        // Same format as the app: 4 005.00 DT (non-breaking spaces).
+        return number_format($value, 2, '.', " ") . " DT";
     }
 
     private function day(?string $value): string {
@@ -298,49 +310,70 @@ HTML;
     }
 
     private function css(): string {
-        return <<<'CSS'
-@page { margin: 0; }
-body { font-family: 'DejaVu Sans', sans-serif; font-size: 12px; color: #2A1F1A; margin: 0; }
+        // The app's design (Stitch "Forever One Mobile"): Inter, navy
+        // #0F294A brand, slate text, white cards with 1px #E2E8F0 borders on
+        // a #F8FAFC canvas, status pills with dark text on a soft tint and a
+        // 1px border (the colours of AppStatusPill).
+        $font = dirname(__DIR__, 2) . '/resources/fonts';
+        $css = <<<'CSS'
+@font-face { font-family: 'Inter'; font-weight: normal; src: url('__FONT__/Inter-Regular.ttf') format('truetype'); }
+@font-face { font-family: 'Inter'; font-weight: 600; src: url('__FONT__/Inter-SemiBold.ttf') format('truetype'); }
+@font-face { font-family: 'Inter'; font-weight: bold; src: url('__FONT__/Inter-Bold.ttf') format('truetype'); }
 
-.band { background: #2A1F1A; padding: 26px 40px; }
+@page { margin: 28px 0 30px 0; }
+body { font-family: 'Inter', sans-serif; font-size: 11px; color: #0F172A; margin: 0; background: #FFFFFF; }
+
+.band { padding: 2px 40px 18px 40px; border-bottom: 1px solid #E2E8F0; }
 .band table { width: 100%; border-collapse: collapse; }
 .band td { vertical-align: middle; padding: 0; }
-.logo { width: 44px; height: 44px; line-height: 44px; background: #C8553D; border-radius: 12px;
-        color: #FFFFFF; text-align: center; font-size: 24px; font-weight: bold; }
-.brand { font-size: 19px; font-weight: bold; color: #FFFFFF; }
-.company { font-size: 16px; font-weight: bold; color: #FFFFFF; }
-.band-sub { font-size: 11px; color: #D9CFC6; margin-top: 4px; }
+.logo { width: 38px; height: 38px; line-height: 30px; background: #0F294A; border-radius: 9px;
+        color: #FFFFFF; text-align: center; font-size: 26px; font-weight: bold; }
+.brand { font-size: 17px; font-weight: bold; color: #0F172A; }
+.company { font-size: 14px; font-weight: 600; color: #0F172A; }
+.band-sub { font-size: 10px; color: #64748B; margin-top: 2px; }
 
-.content { padding: 28px 40px 34px 40px; }
+.content { padding: 22px 40px 34px 40px; }
 
-.kpis { width: 100%; border-collapse: separate; border-spacing: 7px 0; }
-.kpi { width: 25%; background: #F5F1EC; border-radius: 12px; padding: 14px; vertical-align: top; }
-.kpi-label { font-size: 9.5px; color: #8C8378; text-transform: uppercase; letter-spacing: 0.4px; }
-.kpi-value { font-size: 17px; font-weight: bold; margin-top: 6px; color: #2A1F1A; }
+.kpis { width: 100%; border-collapse: separate; border-spacing: 8px 0; margin: 0 -8px; }
+.kpi { width: 25%; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px;
+       padding: 11px 13px; vertical-align: top; }
+.kpi-label { font-size: 8.5px; font-weight: 600; color: #64748B; text-transform: uppercase; letter-spacing: 0.6px; }
+.kpi-value { font-size: 15px; font-weight: bold; margin-top: 6px; color: #0F172A; white-space: nowrap; }
+.kpi-warning { background: #FFFBEB; border-color: #FDE68A; }
+.kpi-warning .kpi-label, .kpi-warning .kpi-value { color: #92400E; }
+.kpi-danger { background: #FEF2F2; border-color: #FECACA; }
+.kpi-danger .kpi-label, .kpi-danger .kpi-value { color: #991B1B; }
 
-/* Keep a section with its heading; let the report run onto a second page. */
-.section { page-break-inside: avoid; }
-h2 { font-size: 15px; color: #C8553D; margin: 30px 0 10px 0; }
-.note { font-size: 11px; color: #8C8378; margin: 0 0 10px 0; }
+/* Content flows and only breaks when the page is full. A heading stays
+   with the start of its table, rows never split, and a table that continues
+   on the next page repeats its header row. */
+h2 { font-size: 13px; font-weight: bold; color: #0F172A; margin: 24px 0 8px 0; page-break-after: avoid; }
+thead { display: table-header-group; }
+.note { font-size: 10px; color: #64748B; margin: 0 0 8px 0; }
 
-table.data { width: 100%; border-collapse: collapse; }
-table.data th { background: #F5F1EC; color: #2A1F1A; text-align: left;
-                padding: 11px 10px; font-size: 11.5px; }
-table.data td { padding: 11px 10px; border-bottom: 1px solid #EAE3DA;
-                vertical-align: middle; font-size: 12px; }
+table.data { width: 100%; border-collapse: collapse; border: 1px solid #E2E8F0; }
+table.data th { background: #F8FAFC; color: #64748B; text-align: left; font-weight: 600;
+                padding: 7px 10px; font-size: 8.5px; text-transform: uppercase; letter-spacing: 0.5px;
+                border-bottom: 1px solid #E2E8F0; }
+table.data td { padding: 8px 10px; border-bottom: 1px solid #E2E8F0;
+                vertical-align: middle; font-size: 11px; }
 table.data tr { page-break-inside: avoid; }
 .num { text-align: right; white-space: nowrap; }
 .right { text-align: right; }
+table.data th.num, table.data th.right { text-align: right; }
 .nowrap { white-space: nowrap; }
 
-.pill { padding: 3px 10px; border-radius: 10px; font-size: 10.5px; font-weight: bold; white-space: nowrap; }
-.danger { color: #B42318; background: #FBE4E1; }
-.warning { color: #A16207; background: #FBF0D5; }
-.success { color: #3F7D4E; background: #E5F0E7; }
+.pill { padding: 2px 7px; border-radius: 4px; font-size: 9px; font-weight: 600; white-space: nowrap; border: 1px solid; }
+.success { color: #065F46; background: #ECFDF5; border-color: #A7F3D0; }
+.warning { color: #92400E; background: #FFFBEB; border-color: #FDE68A; }
+.info { color: #1E40AF; background: #EFF6FF; border-color: #BFDBFE; }
+.danger { color: #991B1B; background: #FEF2F2; border-color: #FECACA; }
 
-.text-danger { color: #B42318; font-weight: bold; }
-.muted { color: #8C8378; }
-.footer { margin-top: 34px; font-size: 10px; color: #8C8378; text-align: center; }
+.text-strong { font-weight: 600; }
+.muted { color: #64748B; }
+.footer { margin-top: 28px; padding-top: 12px; border-top: 1px solid #E2E8F0;
+          font-size: 9px; color: #64748B; text-align: center; }
 CSS;
+        return str_replace('__FONT__', $font, $css);
     }
 }

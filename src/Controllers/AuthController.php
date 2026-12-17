@@ -14,7 +14,7 @@ class AuthController extends BaseController {
 
         if (empty($data['email']) || empty($data['password'])) {
             http_response_code(422);
-            echo json_encode(['error' => 'Email and password are required']);
+            echo json_encode(['error' => 'MISSING_FIELDS']);
             return;
         }
 
@@ -22,7 +22,7 @@ class AuthController extends BaseController {
 
         if (!$user || !password_verify($data['password'], $user['password_hash'])) {
             http_response_code(401);
-            echo json_encode(['error' => 'Invalid credentials']);
+            echo json_encode(['error' => 'INVALID_CREDENTIALS']);
             return;
         }
 
@@ -59,6 +59,45 @@ class AuthController extends BaseController {
                 'company_name' => $companyName,
                 'permissions' => Permissions::forRole($user['role']),
             ],
+        ]);
+    }
+
+    /// Exchanges the current token for a fresh one, so an active session
+    /// never hits the one-hour expiry. The role and the active flag are read
+    /// again from the database: a demoted or deactivated user gets no new
+    /// token with the old rights.
+    public function refresh(): void {
+        header('Content-Type: application/json');
+        $headers = getallheaders();
+        $authHeader = $headers['Authorization'] ?? $headers['authorization'] ?? '';
+        $token = str_replace('Bearer ', '', $authHeader);
+
+        try {
+            if (!$token) {
+                throw new \UnexpectedValueException('AUTH_REQUIRED');
+            }
+            $claims = JwtService::verifyForRefresh($token);
+        } catch (\Exception $e) {
+            http_response_code(401);
+            echo json_encode(['error' => 'SESSION_EXPIRED']);
+            return;
+        }
+
+        $user = (new UserRepository())->findById((string) ($claims['user_id'] ?? ''));
+        if (!$user
+            || (string) $user['tenant_id'] !== (string) ($claims['tenant_id'] ?? '')
+            || (isset($user['is_active']) && (int) $user['is_active'] === 0)) {
+            http_response_code(401);
+            echo json_encode(['error' => 'SESSION_EXPIRED']);
+            return;
+        }
+
+        echo json_encode([
+            'token' => JwtService::generate([
+                'user_id' => $user['id'],
+                'tenant_id' => $user['tenant_id'],
+                'role' => $user['role'],
+            ]),
         ]);
     }
 }

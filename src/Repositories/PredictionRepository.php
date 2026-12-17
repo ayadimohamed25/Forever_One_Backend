@@ -46,6 +46,11 @@ class PredictionRepository {
             } elseif ($daysOfCoverage !== null && $daysOfCoverage <= 7) {
                 $urgency = 'warning';
             }
+            // An OK product needs no order yet: suggesting one ("to order
+            // +119" next to "OK") contradicted the status.
+            if ($urgency === 'ok') {
+                $suggestedOrder = 0;
+            }
 
             $results[] = [
                 'product_id' => $p['id'],
@@ -110,7 +115,11 @@ class PredictionRepository {
                               JOIN sales s2 ON s2.id = pay.sale_id
                               WHERE s2.customer_id = c.id), 0) as total_paid,
                     MAX(s.created_at) as last_purchase,
-                    COALESCE(DATEDIFF(NOW(), MAX(s.created_at)), 9999) as days_since_purchase
+                    COALESCE(DATEDIFF(NOW(), MAX(s.created_at)), 9999) as days_since_purchase,
+                    (SELECT COUNT(*) FROM sales s7
+                     WHERE s7.customer_id = c.id AND s7.due_date < CURDATE()
+                       AND s7.total - COALESCE((SELECT SUM(p7.amount) FROM payments p7
+                                                WHERE p7.sale_id = s7.id), 0) > 0.009) as overdue_count
              FROM customers c
              LEFT JOIN sales s ON s.customer_id = c.id
              WHERE c.tenant_id = ?
@@ -152,6 +161,7 @@ class PredictionRepository {
                 'days_since_purchase' => $neverPurchased ? null : $daysSince,
                 'never_purchased' => $neverPurchased,
                 'over_credit_limit' => $overLimit,
+                'overdue_count' => (int) $c['overdue_count'],
                 'score' => (int) round(min(100, $score)),
             ];
         }

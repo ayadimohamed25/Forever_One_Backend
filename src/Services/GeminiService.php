@@ -7,11 +7,20 @@ namespace App\Services;
 class GeminiService {
     /// Tried in order after the configured one. A retired model answers 404,
     /// which used to look exactly like "the service is down".
-     private const FALLBACK_MODELS = [
-        'gemini-3.6-flash',
-        'gemini-flash-latest',
-        'gemini-pro-latest',
+    /// Tested 2026-12-15 with curl and the real data context: 3.1 Flash-Lite
+    /// answers in about 1.2 s with a clean answer; 3 Flash preview "thinks" for
+    /// 9 s by default (2 s with minimal thinking, but its answers add unrelated
+    /// disclaimers), 3.5 Flash-Lite is the slow last resort. gemini-3.8 / 3.7 / 3.6 / 3.5 Flash accept the request and
+    /// then hang for 30 s+ (that was the "AI timed out"); 2.5 models are gone
+    /// (404); the Pro models have a free quota of 0.
+    private const FALLBACK_MODELS = [
+        'gemini-3.1-flash-lite',
+        'gemini-3-flash-preview',
+        'gemini-3.5-flash-lite',
     ];
+
+    /// Total time spent on Gemini before the local answer takes over.
+    private const BUDGET_SECONDS = 10.0;
 
     private string $apiKey;
     private string $model;
@@ -22,7 +31,6 @@ class GeminiService {
     }
 
     /// ['ok' => true, 'text' => …] or ['ok' => false, 'code' => …, 'detail' => …]
-        /// ['ok' => true, 'text' => …] or ['ok' => false, 'code' => …, 'detail' => …]
     public function ask(string $systemContext, string $question): array {
         if ($this->apiKey === '') {
             return $this->failure('AI_NO_KEY', 'GEMINI_API_KEY is empty in .env');
@@ -30,17 +38,21 @@ class GeminiService {
 
         $models = array_values(array_unique(array_merge([$this->model], self::FALLBACK_MODELS)));
         $last = null;
+        $started = microtime(true);
 
         foreach ($models as $model) {
-            $result = $this->call($model, $systemContext, $question);
+            // Past the budget, the local answer is better than more waiting.
+            $left = self::BUDGET_SECONDS - (microtime(true) - $started);
+            if ($left < 1.5) break;
+            $result = $this->call($model, $systemContext, $question, $left);
             if ($result['ok']) return $result;
 
             // Keep the real reason: the first failure is the one that matters.
             $last ??= $result;
 
-            // A retired or busy model is worth another candidate; a bad key,
-            // a quota or a blocked prompt will not improve by retrying.
-            if (!in_array($result['code'], ['AI_MODEL_NOT_FOUND', 'AI_UNAVAILABLE'], true)) {
+            // A retired, busy or out-of-quota model is worth another candidate
+            // (quotas are per model); a bad key or a blocked prompt is not.
+            if (!in_array($result['code'], ['AI_MODEL_NOT_FOUND', 'AI_UNAVAILABLE', 'AI_QUOTA', 'AI_NETWORK'], true)) {
                 break;
             }
         }
@@ -83,7 +95,7 @@ class GeminiService {
         return $out;
     }
 
-    private function call(string $model, string $context, string $question): array {
+    private function call(string $model, string $context, string $question, float $timeout = 25.0): array {
         $url = 'https://generativelanguage.googleapis.com/v1beta/models/'
             . rawurlencode($model) . ':generateContent?key=' . urlencode($this->apiKey);
 
@@ -94,6 +106,10 @@ class GeminiService {
             // Low temperature: factual answers grounded in the data.
             'generationConfig' => ['temperature' => 0.2],
         ];
+        // Gemini 3 Flash spends seconds "thinking" by default: keep it short.
+        if ($model === 'gemini-3-flash-preview') {
+            $payload['generationConfig']['thinkingConfig'] = ['thinkingLevel' => 'minimal'];
+        }
 
         $ch = curl_init($url);
         curl_setopt_array($ch, [
@@ -101,9 +117,19 @@ class GeminiService {
             CURLOPT_POST => true,
             CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
             CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_TIMEOUT => 60,
-            CURLOPT_CONNECTTIMEOUT => 15,
+            CURLOPT_TIMEOUT_MS => (int) ($timeout * 1000),
+            CURLOPT_CONNECTTIMEOUT_MS => (int) min(4000, $timeout * 1000),
         ]);
+        // XAMPP's curl re-reads its large certificate file on every request
+        // (~0.35 s). On Windows, check against the system store instead;
+        // certificates are still verified. Elsewhere the default is kept.
+        if (PHP_OS_FAMILY === 'Windows' && defined('CURLSSLOPT_NATIVE_CA')) {
+            curl_setopt_array($ch, [
+                CURLOPT_SSL_OPTIONS => CURLSSLOPT_NATIVE_CA,
+                CURLOPT_CAINFO => null,
+                CURLOPT_CAPATH => null,
+            ]);
+        }
 
         $response = curl_exec($ch);
         $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);

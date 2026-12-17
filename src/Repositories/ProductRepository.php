@@ -2,6 +2,7 @@
 namespace App\Repositories;
 use App\Config\Database;
 use App\Core\Uuid;
+use App\Services\NumberService;
 
 class ProductRepository {
     /// Joins the category and default supplier so the UI can show names,
@@ -91,8 +92,9 @@ class ProductRepository {
     }
 
     private function values(array $d): array {
+        $sku = trim((string) ($d['sku'] ?? ''));
         return [
-            $d['sku'] ?? null,
+            $sku === '' ? null : $sku,
             !empty($d['category_id']) ? $d['category_id'] : null,
             !empty($d['default_supplier_id']) ? $d['default_supplier_id'] : null,
             $d['name'],
@@ -120,10 +122,32 @@ class ProductRepository {
         $placeholders = implode(', ', array_fill(0, count($cols) + 2, '?'));
         $columnList = 'id, tenant_id, ' . implode(', ', $cols);
 
-        $stmt = $pdo->prepare("INSERT INTO products ($columnList) VALUES ($placeholders)");
-        $stmt->execute(array_merge([$id, $tenantId], $this->values($data)));
+        $pdo->beginTransaction();
+        try {
+            // No code typed in: the next one (PRD-019), locked until the commit.
+            $data['sku'] = trim((string) ($data['sku'] ?? ''));
+            if ($data['sku'] === '') {
+                $data['sku'] = NumberService::next($pdo, $tenantId, 'product');
+            }
+
+            $stmt = $pdo->prepare("INSERT INTO products ($columnList) VALUES ($placeholders)");
+            $stmt->execute(array_merge([$id, $tenantId], $this->values($data)));
+            $pdo->commit();
+        } catch (\Exception $e) {
+            $pdo->rollBack();
+            throw $e;
+        }
 
         return ['id' => $id] + $data;
+    }
+
+    /// Product codes are unique within a company.
+    public function skuTaken(string $tenantId, string $sku, ?string $exceptId = null): bool {
+        $stmt = Database::connect()->prepare(
+            'SELECT COUNT(*) FROM products WHERE tenant_id = ? AND sku = ? AND id <> ?'
+        );
+        $stmt->execute([$tenantId, trim($sku), $exceptId ?? '']);
+        return (int) $stmt->fetchColumn() > 0;
     }
 
     public function update(string $tenantId, string $id, array $data): bool {

@@ -12,7 +12,7 @@ class StockController extends BaseController {
         foreach (['product_id', 'warehouse_id', 'type', 'quantity'] as $field) {
             if (!isset($data[$field]) || $data[$field] === '') {
                 http_response_code(422);
-                echo json_encode(['error' => "Field '$field' is required"]);
+                echo json_encode(['error' => 'FIELD_REQUIRED', 'field' => $field]);
                 return;
             }
         }
@@ -24,5 +24,12 @@ class StockController extends BaseController {
 
         http_response_code(201);
         echo json_encode(['movement' => $movement, 'current_stock' => $currentStock]);
+    }
+
+    public function listMovements(): void {
+        header('Content-Type: application/json');
+        $claims = $this->authorize('manage_stock');
+        $repo = new StockMovementRepository();
+        echo json_encode(['movements' => $repo->recent($claims['tenant_id'])]);
     }
 }

@@ -3,15 +3,16 @@ namespace App\Services;
 
 use App\Config\Database;
 use App\Repositories\CustomerRepository;
+use App\Repositories\PredictionRepository;
 use App\Repositories\ProductRepository;
 use App\Repositories\SupplierRepository;
 
 /// Answers a few common questions straight from the database when the AI
 /// service is unavailable.
 ///
-/// Deliberately narrow: three intents it can answer exactly, and null for
-/// everything else. A confident wrong answer would be worse than telling the
-/// user the assistant is unavailable.
+/// Three intents it can answer exactly; any other question gets the business
+/// overview with a line saying it is a summary, so the user is never left
+/// with an error message.
 class LocalAnswerService {
     private const INTENT_DEBTS = 'debts';
     private const INTENT_STOCK = 'stock';
@@ -27,6 +28,8 @@ class LocalAnswerService {
         ],
         self::INTENT_STOCK => [
             'stock', 'stocks', 'restock', 'reorder', 'shortage', 'threshold', 'low',
+            'running', 'run', 'runs', 'risk', 'risks', 'empty', 'inventory', 'order',
+            'epuisement', 'risque', 'risquent', 'inventaire', 'manquer',
             'rupture', 'ruptures', 'seuil', 'seuils', 'reappro', 'manque',
             'epuise', 'epuises', 'commander',
         ],
@@ -39,26 +42,28 @@ class LocalAnswerService {
         ],
     ];
 
-    /// Returns a ready-to-display markdown answer, or null when the question
-    /// isn't one of the three this service can answer honestly.
-    public function answer(string $tenantId, string $question, string $locale = 'en'): ?string {
-        $intent = $this->detect($question);
-        if ($intent === null) return null;
-
+    /// Returns a ready-to-display markdown answer.
+    public function answer(string $tenantId, string $question, string $locale = 'en'): string {
         $fr = $locale === 'fr';
+        $intent = $this->detect($question);
+        if ($intent === null) {
+            $lead = $fr
+                ? "Je ne peux pas répondre précisément à cette question pour le moment. Voici un résumé de votre activité :"
+                : "I can't answer that exact question right now. Here is a summary of your business:";
+            return $lead . "
 
-        $body = match ($intent) {
+" . $this->activity($tenantId, $fr);
+        }
+
+                $body = match ($intent) {
             self::INTENT_DEBTS => $this->debts($tenantId, $fr),
             self::INTENT_STOCK => $this->stock($tenantId, $fr),
             self::INTENT_ACTIVITY => $this->activity($tenantId, $fr),
         };
 
-        // The user is told where the figures come from — never passed off as AI.
-        $note = $fr
-            ? "_Réponse calculée directement depuis vos données : l'assistant IA est momentanément indisponible._"
-            : '_Answered directly from your data — the AI assistant is temporarily unavailable._';
-
-        return $body . "\n\n" . $note;
+        // The app marks these answers with a "Local data" pill, so the text
+        // itself carries no disclaimer.
+        return $body;
     }
 
     private function detect(string $question): ?string {
@@ -146,8 +151,14 @@ class LocalAnswerService {
     private function stock(string $tenantId, bool $fr): string {
         $products = (new ProductRepository())->findAllByTenant($tenantId);
 
+        // Coverage and the quantity to order, so the answer can be acted on.
+        $forecast = array_column(
+            (new PredictionRepository())->stockForecast($tenantId), null, 'product_id'
+        );
+
         $out = [];
         $low = [];
+        $soon = [];
         foreach ($products as $p) {
             if (!(int) $p['is_active']) continue;
 
@@ -158,16 +169,19 @@ class LocalAnswerService {
                 'stock' => $stock,
                 'unit' => $p['unit'] ?? '',
                 'min' => $min,
+                'next' => $this->nextStep($forecast[$p['id']] ?? null, $p['unit'] ?? '', $fr),
             ];
 
             if ($stock <= 0) {
                 $out[] = $entry;
             } elseif ($stock <= $min) {
                 $low[] = $entry;
+            } elseif (($forecast[$p['id']]['urgency'] ?? '') === 'warning') {
+                $soon[] = $entry;
             }
         }
 
-        if (!$out && !$low) {
+        if (!$out && !$low && !$soon) {
             return $fr
                 ? "**Aucun produit** n'est en rupture ni sous son seuil."
                 : '**No product** is out of stock or below its threshold.';
@@ -181,7 +195,7 @@ class LocalAnswerService {
                 : '**Out of stock (' . count($out) . ')**';
             foreach ($out as $p) {
                 $lines[] = '- **' . $p['name'] . '** — 0 ' . $p['unit']
-                    . ($fr ? ' · seuil ' : ' · threshold ') . $p['min'];
+                    . ($fr ? ' · seuil ' : ' · threshold ') . $p['min'] . $p['next'];
             }
             $lines[] = '';
         }
@@ -192,11 +206,40 @@ class LocalAnswerService {
                 : '**Low stock (' . count($low) . ')**';
             foreach ($low as $p) {
                 $lines[] = '- **' . $p['name'] . '** — ' . $p['stock'] . ' ' . $p['unit']
-                    . ($fr ? ' · seuil ' : ' · threshold ') . $p['min'];
+                    . ($fr ? ' · seuil ' : ' · threshold ') . $p['min'] . $p['next'];
+            }
+            $lines[] = '';
+        }
+
+        if ($soon) {
+            $lines[] = $fr
+                ? '**À réapprovisionner bientôt (' . count($soon) . ')**'
+                : '**Reorder soon (' . count($soon) . ')**';
+            foreach ($soon as $p) {
+                $lines[] = '- **' . $p['name'] . '** — ' . $p['stock'] . ' ' . $p['unit']
+                    . ($fr ? ' · seuil ' : ' · threshold ') . $p['min'] . $p['next'];
             }
         }
 
         return trim(implode("\n", $lines));
+    }
+
+    /// " · 4 days of coverage · order 58" for one product of the forecast.
+    private function nextStep(?array $f, string $unit, bool $fr): string {
+        if (!$f) return '';
+        $days = $f['days_of_coverage'];
+        if ($days === null) {
+            return $fr ? ' · aucune vente sur 30 jours' : ' · no sales in the last 30 days';
+        }
+        $days = (int) max(0, $days);
+        $text = ' · ' . $days . ($fr
+            ? ($days > 1 ? ' jours' : ' jour') . ' de couverture'
+            : ($days === 1 ? ' day' : ' days') . ' of coverage');
+        if ($f['suggested_order'] > 0) {
+            $text .= ' · **' . ($fr ? 'à commander : ' : 'order ')
+                . $f['suggested_order'] . ($unit === '' ? '' : ' ' . $unit) . '**';
+        }
+        return $text;
     }
 
     /// Sales for the month, then the cash position and the stock — the same
@@ -314,6 +357,7 @@ class LocalAnswerService {
     }
 
     private function dt(float $value): string {
-        return number_format($value, 2, '.', '') . ' DT';
+        // Same format as the app: 1 715.57 DT (non-breaking spaces).
+        return number_format($value, 2, '.', "\u{00A0}") . "\u{00A0}DT";
     }
 }

@@ -1,6 +1,7 @@
 <?php
 namespace App\Controllers;
 use App\Services\LocalAnswerService;
+use App\Config\Database;
 
 use App\Repositories\AiContextRepository;
 use App\Repositories\AiConversationRepository;
@@ -16,7 +17,7 @@ class AiController extends BaseController {
         $question = trim($data['question'] ?? '');
         if ($question === '') {
             http_response_code(422);
-            echo json_encode(['error' => 'question is required']);
+            echo json_encode(['error' => 'MISSING_FIELDS']);
             return;
         }
 
@@ -33,20 +34,12 @@ class AiController extends BaseController {
         $source = 'ai';
 
         if (!$result['ok']) {
-                       // Any transient failure — quota, timeout, busy or retired model —
-            // can still be answered from our own data. A bad key or a blocked
-            // prompt cannot, so those keep showing the banner.
-            $transient = ['AI_QUOTA', 'AI_NETWORK', 'AI_UNAVAILABLE', 'AI_MODEL_NOT_FOUND'];
-            $local = in_array($result['code'], $transient, true)
-                ? (new LocalAnswerService())->answer($claims['tenant_id'], $question, $locale)
-                : null;
-            if ($local === null) {
-                http_response_code(503);
-                echo json_encode(['error' => $result['code']]);
-                return;
-            }
-
-            $result = ['ok' => true, 'text' => $local];
+            // Whatever went wrong (quota, busy model, network, key), the user
+            // still gets an answer built from their own data, never an error.
+            $result = [
+                'ok' => true,
+                'text' => (new LocalAnswerService())->answer($claims['tenant_id'], $question, $locale),
+            ];
             $source = 'local';
         }
 
@@ -54,6 +47,13 @@ class AiController extends BaseController {
             $claims['tenant_id'], $claims['user_id'], $question, $result['text']
         );
         $conversation['created_at'] = date('Y-m-d H:i:s');
+        $conversation['source'] = $source;
+
+        // Stored too, so the pill is still there when the history reloads.
+        if ($source === 'local') {
+            $stmt = Database::connect()->prepare('UPDATE ai_conversations SET source = ? WHERE id = ?');
+            $stmt->execute([$source, $conversation['id']]);
+        }
 
         AuditService::log(
             $claims['tenant_id'], $claims['user_id'], 'ai_query',
@@ -73,7 +73,7 @@ class AiController extends BaseController {
     /// Exactly what the AI receives — to verify the figures.
     public function context(): void {
         $claims = $this->authorize('use_ai');
-        $locale = in_array($_GET['locale'] ?? 'en', ['en', 'fr'], true) ? $_GET['locale'] : 'en';
+        $locale = ($_GET['locale'] ?? 'en') === 'fr' ? 'fr' : 'en';
 
         header('Content-Type: text/plain; charset=utf-8');
         echo (new AiContextRepository())->buildContext($claims['tenant_id'], $locale);

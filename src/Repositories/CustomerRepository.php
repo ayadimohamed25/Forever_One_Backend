@@ -15,7 +15,19 @@ class CustomerRepository {
                            WHERE s2.customer_id = c.id
                        ), 0) AS total_paid,
                        (SELECT MAX(s3.created_at) FROM sales s3 WHERE s3.customer_id = c.id) AS last_purchase,
-                       (SELECT COUNT(*) FROM sales s4 WHERE s4.customer_id = c.id) AS order_count
+                       (SELECT COUNT(*) FROM sales s4 WHERE s4.customer_id = c.id) AS order_count,
+                       -- Unpaid or partly paid invoices past their due date.
+                       COALESCE((
+                           SELECT SUM(s5.total - COALESCE((SELECT SUM(p5.amount) FROM payments p5 WHERE p5.sale_id = s5.id), 0))
+                           FROM sales s5
+                           WHERE s5.customer_id = c.id AND s5.due_date < CURDATE()
+                             AND s5.total - COALESCE((SELECT SUM(p5.amount) FROM payments p5 WHERE p5.sale_id = s5.id), 0) > 0.009
+                       ), 0) AS overdue_balance,
+                       (
+                           SELECT COUNT(*) FROM sales s6
+                           WHERE s6.customer_id = c.id AND s6.due_date < CURDATE()
+                             AND s6.total - COALESCE((SELECT SUM(p6.amount) FROM payments p6 WHERE p6.sale_id = s6.id), 0) > 0.009
+                       ) AS overdue_count
                 FROM customers c
                 LEFT JOIN (
                     SELECT id, customer_id, total FROM sales
@@ -57,7 +69,7 @@ class CustomerRepository {
     public function salesHistory(string $tenantId, string $customerId, int $limit = 20): array {
         $pdo = Database::connect();
         $stmt = $pdo->prepare(
-            "SELECT s.id, s.total, s.status, s.created_at,
+            "SELECT s.id, s.number, s.reference, s.total, s.status, s.created_at, s.due_date,
                     COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid
              FROM sales s
              WHERE s.tenant_id = ? AND s.customer_id = ?

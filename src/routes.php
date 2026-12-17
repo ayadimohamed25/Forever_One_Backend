@@ -2,6 +2,7 @@
 $base = '/forever-one-backend/public/index.php/api/v1';
 
 $router->post("$base/auth/login", [App\Controllers\AuthController::class, 'login']);
+$router->post("$base/auth/refresh", [App\Controllers\AuthController::class, 'refresh']);
 
 $router->get("$base/products", [App\Controllers\ProductController::class, 'index']);
 $router->post("$base/products", [App\Controllers\ProductController::class, 'store']);
@@ -9,6 +10,7 @@ $router->post("$base/products", [App\Controllers\ProductController::class, 'stor
 $router->get("$base/warehouses", [App\Controllers\WarehouseController::class, 'index']);
 
 $router->post("$base/stock/movements", [App\Controllers\StockController::class, 'storeMovement']);
+$router->get("$base/stock/movements", [App\Controllers\StockController::class, 'listMovements']);
 $router->get("$base/customers", [App\Controllers\CustomerController::class, 'index']);
 $router->post("$base/customers", [App\Controllers\CustomerController::class, 'store']);
 
@@ -26,6 +28,7 @@ $router->get("$base/payments/sale-balance", [App\Controllers\PaymentController::
 $router->get("$base/payments/purchase-balance", [App\Controllers\PaymentController::class, 'purchaseBalance']);
 
 $router->get("$base/dashboard", [App\Controllers\DashboardController::class, 'summary']);
+$router->get("$base/notifications", [App\Controllers\NotificationController::class, 'index']);
 
 $router->post("$base/documents/scan", [App\Controllers\DocumentController::class, 'scan']);
 $router->post("$base/documents/confirm", [App\Controllers\DocumentController::class, 'confirm']);
