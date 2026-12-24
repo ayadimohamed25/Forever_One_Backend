@@ -5,9 +5,24 @@ use App\Core\Uuid;
 use App\Services\NumberService;
 
 class SaleRepository {
-    /// Timbre fiscal on every new invoice (Tunisia): 1.000 DT, part of the
-    /// total incl. VAT and of the balance, never of the revenue excl. VAT.
+    /// Timbre fiscal (Tunisia): 1.000 DT on an invoice that carries it, part
+    /// of the total incl. VAT and of the balance, never of the revenue excl.
+    /// VAT. Each sale stores 1.000 or 0 (see stampDutyFor).
     public const STAMP_DUTY = 1.000;
+
+    /// The timbre a new sale carries. `stamp_duty` in the request (true or
+    /// false, 1 or 0) is the user's choice; left out, a company customer
+    /// gets it and an individual (walk-in) does not.
+    public static function stampDutyFor(\PDO $pdo, array $data): float {
+        if (array_key_exists('stamp_duty', $data) && $data['stamp_duty'] !== null) {
+            $v = $data['stamp_duty'];
+            $on = is_bool($v) ? $v : (is_numeric($v) ? (float) $v > 0 : in_array(strtolower((string) $v), ['true', 'yes', 'on'], true));
+            return $on ? self::STAMP_DUTY : 0.0;
+        }
+        $stmt = $pdo->prepare('SELECT customer_type FROM customers WHERE id = ?');
+        $stmt->execute([$data['customer_id']]);
+        return $stmt->fetchColumn() === 'individual' ? 0.0 : self::STAMP_DUTY;
+    }
 
     public function findAllByTenant(string $tenantId, ?string $search = null): array {
         $pdo = Database::connect();
@@ -118,7 +133,7 @@ class SaleRepository {
                 ];
             }
 
-            $stampDuty = self::STAMP_DUTY;
+            $stampDuty = self::stampDutyFor($pdo, $data);
             $total = $subtotalHt + $totalVat + $stampDuty;
 
             // Due date comes from the customer's payment terms when not given.

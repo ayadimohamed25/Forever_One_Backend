@@ -127,13 +127,24 @@ if ($rep && $stock) {
     check('admin still sees stock value per warehouse', isset($adminWhs[0]['stock_value']));
     check('stock manager still sees stock and value', isset($call('GET', '/warehouses', $stock)[1][0]['stock_value']));
 
-    $customer = $call('GET', '/customers', $rep)[1][0]['id'] ?? null;
+    $allCustomers = $call('GET', '/customers', $rep)[1];
+    $companies = array_values(array_filter($allCustomers, fn($c) => ($c['customer_type'] ?? 'company') === 'company'));
+    $individuals = array_values(array_filter($allCustomers, fn($c) => ($c['customer_type'] ?? '') === 'individual'));
+    // A company: its sales carry the timbre fiscal by default.
+    $customer = $companies[0]['id'] ?? null;
     $product = null;
     foreach ($call('GET', '/products', $rep)[1] as $p) if ((int) $p['current_stock'] > 5 && (int) $p['is_active']) { $product = $p; break; }
     $sale = ['customer_id' => $customer, 'warehouse_id' => $whs[0]['id'], 'reference' => 'ROLES-CHECK',
         'lines' => [['product_id' => $product['id'], 'quantity' => 1, 'unit_price' => (float) $product['price'], 'vat_rate' => (float) $product['vat_rate']]]];
     $numbers = $pdo->query("SELECT CAST(SUBSTRING(number, 10) AS UNSIGNED) FROM sales WHERE number LIKE 'FAC-" . date('Y') . "-%' ORDER BY 1")->fetchAll(PDO::FETCH_COLUMN);
     check('seeded invoice numbers run 1..N with no gap', $numbers === range(1, count($numbers)));
+    check('the seed puts no timbre fiscal on sales to individuals, and 1.000 on sales to companies',
+        (int) $pdo->query("SELECT COUNT(*) FROM sales s JOIN customers c ON c.id = s.customer_id
+                           WHERE c.customer_type = 'individual' AND s.stamp_duty <> 0")->fetchColumn() === 0
+        && (int) $pdo->query("SELECT COUNT(*) FROM sales s JOIN customers c ON c.id = s.customer_id
+                              WHERE c.customer_type = 'individual'")->fetchColumn() > 0
+        && (int) $pdo->query("SELECT COUNT(*) FROM sales s JOIN customers c ON c.id = s.customer_id
+                              WHERE c.customer_type = 'company' AND s.stamp_duty <> 1")->fetchColumn() === 0);
     [$code, $made] = $call('POST', '/sales', $rep, $sale);
     check('...and it takes the next number', ($made['number'] ?? '') === sprintf('FAC-%s-%04d', date('Y'), count($numbers) + 1));
     check('sales rep completes a sale', $code === 201 && !empty($made['id']));
@@ -217,6 +228,31 @@ if ($rep && $stock) {
     check('credit note numbers are gap-free too', $credits === range(1, count($credits)));
     $call('POST', '/payments', $rep, ['sale_id' => $s3['id'], 'amount' => 0.5, 'method' => 'cash']);
     check('a sale with a payment cannot be cancelled', $call('POST', '/sales/cancel', $fin, ['id' => $s3['id'], 'reason' => 'oups'])[1]['error'] === 'SALE_HAS_PAYMENTS');
+
+    // ── Timbre fiscal per sale: on for companies, off for individuals, the user decides ──
+    echo "Timbre fiscal per sale\n";
+    $walkIn = $individuals[0]['id'] ?? null;
+    check('there is an individual customer to test with', (bool) $walkIn);
+    $plain = fn(array $s) => abs((float) $s['total'] - ((float) $s['subtotal_ht'] + (float) $s['total_vat'])) < 0.011;
+    [$code, $ind] = $call('POST', '/sales', $rep, ['customer_id' => $walkIn] + $sale);
+    check('a sale to an individual has no timbre by default (stamp_duty 0, total = excl. VAT + VAT)',
+        $code === 201 && abs((float) $ind['stamp_duty']) < 0.0005 && $plain($ind)
+        && abs((float) $pdo->query("SELECT stamp_duty FROM sales WHERE id = " . $pdo->quote($ind['id']))->fetchColumn()) < 0.0005);
+    check('...its balance has no timbre either',
+        abs((float) ($call('GET', '/payments/sale-balance?sale_id=' . $ind['id'], $adminTok)[1]['balance'] ?? -1) - (float) $ind['total']) < 0.011);
+    [, $indOn] = $call('POST', '/sales', $rep, ['customer_id' => $walkIn, 'stamp_duty' => true] + $sale);
+    check('the user can switch it on for an individual (1.000 inside the total)',
+        abs((float) $indOn['stamp_duty'] - 1.0) < 0.0005 && abs((float) $indOn['total'] - (float) $ind['total'] - 1.0) < 0.011);
+    [, $coOff] = $call('POST', '/sales', $rep, ['stamp_duty' => false] + $sale);
+    check('...and off for a company (stamp_duty 0)', abs((float) $coOff['stamp_duty']) < 0.0005 && $plain($coOff));
+    [, $coZero] = $call('POST', '/sales', $rep, ['stamp_duty' => 0] + $sale);
+    check('...also sent as 0', abs((float) $coZero['stamp_duty']) < 0.0005);
+    $srT = new App\Repositories\SaleRepository();
+    $noStampHtml = (new App\Services\InvoiceService())->html($srT->documentData($tenant, $ind['id']), $srT->lines($ind['id']), 'fr');
+    $stampHtml = (new App\Services\InvoiceService())->html($srT->documentData($tenant, $indOn['id']), $srT->lines($indOn['id']), 'fr');
+    check('the invoice PDF prints the timbre line only when the sale carries it',
+        !str_contains($noStampHtml, 'Timbre fiscal') && str_contains($stampHtml, 'Timbre fiscal')
+        && str_contains($noStampHtml, number_format((float) $ind['total'], 2, '.', "\u{00A0}")));
 
     // ── A confirmed sale is locked; Correct = cancel + a new invoice ──
     echo "Locked sales and Correct\n";
@@ -381,6 +417,12 @@ if ($rep && $stock) {
     check('a cancelled invoice still prints, marked with its credit note',
         $raw('/sales/invoice?id=' . $s4id, $adminTok)[0] === 200 && str_contains($cancelledHtml, $corr['credit_note_number'])
         && str_contains($cancelledHtml, 'Nothing is due'));
+    // Last, so the credit note numbers checked above are not shifted.
+    [$code, $cn] = $call('POST', '/sales/cancel', $fin, ['id' => $coOff['id'], 'reason' => 'Test sans timbre']);
+    $cnHtml = (new App\Services\CreditNoteService())->html($srT->documentData($tenant, $coOff['id']), $srT->lines($coOff['id']), 'fr');
+    check('cancelling a sale without timbre credits its total with no timbre line',
+        $code === 200 && !str_contains($cnHtml, 'Timbre fiscal')
+        && str_contains($cnHtml, number_format((float) $coOff['total'], 2, '.', "\u{00A0}")));
 }
 
 echo $failed ? "\n" . count($failed) . " failed\n" : "\nAll good\n";

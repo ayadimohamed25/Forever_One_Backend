@@ -38,7 +38,8 @@ const DEMO_COMPANY = [
     'tax_id' => '1487523/K/A/M/000',
     'trade_register' => 'B01238452019',
 ];
-/// Timbre fiscal on every invoice, as the app adds it on new sales.
+/// Timbre fiscal on invoices to companies, as New sale sets it by default.
+/// Sales to individuals (walk-in customers) carry none.
 const DEMO_STAMP_DUTY = 1.000;
 
 function uuid(): string { return Uuid::generate(); }
@@ -623,10 +624,11 @@ foreach ($salesPlan as $s) {
         $rows[] = [$key, $qty, $price, $rate, $lt, $va];
     }
     // The timbre fiscal is part of the total, so every payment and balance
-    // below (they all start from $total) includes it.
-    $total = money($sub + $vat + DEMO_STAMP_DUTY);
+    // below (they all start from $total) includes it. Individuals have none.
+    $stamp = $customerData[$s['customer']][1] === 'individual' ? 0.0 : DEMO_STAMP_DUTY;
+    $total = money($sub + $vat + $stamp);
     $saleStmt->execute([$id, $tenantId, $customers[$s['customer']], $warehouses['principal'],
-        sprintf('FAC-%s-%04d', $year, $n), $due, money($sub), money($vat), DEMO_STAMP_DUTY, $total, 'confirmed', $createdAt]);
+        sprintf('FAC-%s-%04d', $year, $n), $due, money($sub), money($vat), $stamp, $total, 'confirmed', $createdAt]);
     foreach ($rows as [$key, $qty, $price, $rate, $lt, $va]) {
         $saleLineStmt->execute([uuid(), $id, $products[$key], $qty, $price, $rate, $lt, $va]);
         $moveStmt->execute([uuid(), $tenantId, $products[$key], $warehouses['principal'],
