@@ -100,4 +100,21 @@ if (!str_contains((string) $type, "'return'")) {
     echo "stock_movements.type: return added\n";
 }
 
+// 2026-12-24  Invoice PDF and timbre fiscal (v1.4)
+//   - the seller's details printed on invoices and credit notes: address,
+//     phone, matricule fiscal (tax_id) and registre de commerce.
+//   - sales.stamp_duty: the timbre fiscal (1.000 DT on new sales), already
+//     inside sales.total; older sales keep 0, so their totals do not move.
+foreach (['address' => 'VARCHAR(500) NULL', 'phone' => 'VARCHAR(50) NULL',
+          'tax_id' => 'VARCHAR(50) NULL', 'trade_register' => 'VARCHAR(50) NULL'] as $col => $def) {
+    if (!hasColumn($pdo, 'tenants', $col)) {
+        $pdo->exec("ALTER TABLE tenants ADD COLUMN $col $def AFTER name");
+        echo "tenants.$col added\n";
+    }
+}
+if (!hasColumn($pdo, 'sales', 'stamp_duty')) {
+    $pdo->exec("ALTER TABLE sales ADD COLUMN stamp_duty DECIMAL(10,3) NOT NULL DEFAULT 0.000 AFTER total_vat");
+    echo "sales.stamp_duty added\n";
+}
+
 echo "Database up to date\n";

@@ -5,6 +5,10 @@ use App\Core\Uuid;
 use App\Services\NumberService;
 
 class SaleRepository {
+    /// Timbre fiscal on every new invoice (Tunisia): 1.000 DT, part of the
+    /// total incl. VAT and of the balance, never of the revenue excl. VAT.
+    public const STAMP_DUTY = 1.000;
+
     public function findAllByTenant(string $tenantId, ?string $search = null): array {
         $pdo = Database::connect();
 
@@ -69,13 +73,16 @@ class SaleRepository {
             ->execute([$notes, $id, $tenantId]);
     }
 
-    /// What the credit note PDF prints: the sale, its customer, the company
-    /// and who cancelled it.
-    public function creditNoteData(string $tenantId, string $id): array {
+    /// What the invoice and credit note PDFs print: the sale, what was paid,
+    /// its customer, the seller (company) and who cancelled it.
+    public function documentData(string $tenantId, string $id): array {
         $stmt = Database::connect()->prepare(
             'SELECT s.*, c.name AS customer_name, c.address AS customer_address,
-                    c.tax_id AS customer_tax_id, t.name AS company_name,
-                    u.full_name AS cancelled_by_name
+                    c.tax_id AS customer_tax_id, c.customer_type,
+                    t.name AS company_name, t.address AS company_address, t.phone AS company_phone,
+                    t.tax_id AS company_tax_id, t.trade_register AS company_trade_register,
+                    u.full_name AS cancelled_by_name,
+                    COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.sale_id = s.id), 0) AS paid
              FROM sales s
              JOIN customers c ON c.id = s.customer_id
              JOIN tenants t ON t.id = s.tenant_id
@@ -111,7 +118,8 @@ class SaleRepository {
                 ];
             }
 
-            $total = $subtotalHt + $totalVat;
+            $stampDuty = self::STAMP_DUTY;
+            $total = $subtotalHt + $totalVat + $stampDuty;
 
             // Due date comes from the customer's payment terms when not given.
             $dueDate = $data['due_date'] ?? null;
@@ -130,8 +138,8 @@ class SaleRepository {
             $stmt = $pdo->prepare(
                 'INSERT INTO sales
                  (id, tenant_id, customer_id, warehouse_id, number, reference, due_date,
-                  subtotal_ht, total_vat, total, status, notes)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                  subtotal_ht, total_vat, stamp_duty, total, status, notes)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
             );
             $stmt->execute([
                 $saleId, $tenantId, $data['customer_id'], $data['warehouse_id'], $number,
@@ -139,6 +147,7 @@ class SaleRepository {
                 $dueDate,
                 round($subtotalHt, 2),
                 round($totalVat, 2),
+                $stampDuty,
                 round($total, 2),
                 $data['status'] ?? 'confirmed',
                 $data['notes'] ?? null,
@@ -176,6 +185,7 @@ class SaleRepository {
                 'number' => $number,
                 'subtotal_ht' => round($subtotalHt, 2),
                 'total_vat' => round($totalVat, 2),
+                'stamp_duty' => $stampDuty,
                 'total' => round($total, 2),
                 'due_date' => $dueDate,
                 'lines' => $lines,
@@ -211,7 +221,10 @@ class SaleRepository {
                 ];
             }
 
-            $total = $subtotalHt + $totalVat;
+            // A draft keeps the timbre it was created with.
+            $stmt = $pdo->prepare('SELECT stamp_duty FROM sales WHERE id = ? AND tenant_id = ?');
+            $stmt->execute([$id, $tenantId]);
+            $total = $subtotalHt + $totalVat + (float) $stmt->fetchColumn();
 
             $stmt = $pdo->prepare(
                 'UPDATE sales

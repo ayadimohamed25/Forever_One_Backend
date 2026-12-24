@@ -79,6 +79,9 @@ $router->post("$base/warehouses", [App\Controllers\WarehouseController::class, '
 $router->post("$base/warehouses/update", [App\Controllers\WarehouseController::class, 'update']);
 $router->post("$base/warehouses/delete", [App\Controllers\WarehouseController::class, 'destroy']);
 
+$router->get("$base/company", [App\Controllers\CompanyController::class, 'show']);
+$router->post("$base/company", [App\Controllers\CompanyController::class, 'update']);
+$router->get("$base/sales/invoice", [App\Controllers\SaleController::class, 'invoice']);
 $router->get("$base/users", [App\Controllers\UserController::class, 'index']);
 $router->post("$base/users", [App\Controllers\UserController::class, 'store']);
 $router->post("$base/users/update", [App\Controllers\UserController::class, 'update']);

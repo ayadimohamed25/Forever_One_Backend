@@ -60,7 +60,7 @@ class Permissions {
     ];
 
     /// Permissions that only the admin wildcard grants.
-    private const ADMIN_ONLY = ['manage_users'];
+    private const ADMIN_ONLY = ['manage_users', 'manage_company'];
 
     public static function can(string $role, string $permission): bool {
         $allowed = self::MATRIX[$role] ?? [];

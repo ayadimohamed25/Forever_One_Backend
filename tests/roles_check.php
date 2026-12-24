@@ -166,6 +166,14 @@ if ($rep && $stock) {
         && $s2['total'] > $s2['subtotal_ht']);
     check('receivables count it with VAT',
         abs(($kAfterSale['receivables'] - $kBefore['receivables']) - (float) $s2['total']) < 0.011);
+    check('a new sale carries the timbre fiscal (1.000 DT) inside its total',
+        abs((float) $s2['stamp_duty'] - 1.0) < 0.0005
+        && abs((float) $s2['total'] - ((float) $s2['subtotal_ht'] + (float) $s2['total_vat'] + 1.0)) < 0.011);
+    check('...so receivables include it and revenue excl. VAT does not',
+        abs(($kAfterSale['receivables'] - $kBefore['receivables']) - ((float) $s2['subtotal_ht'] + (float) $s2['total_vat'] + 1.0)) < 0.011
+        && abs(($kAfterSale['revenue_this_month'] - $kBefore['revenue_this_month']) - (float) $s2['subtotal_ht']) < 0.011);
+    check('...and the sale balance includes it',
+        abs((float) ($call('GET', '/payments/sale-balance?sale_id=' . $s2id, $adminTok)[1]['balance'] ?? -1) - (float) $s2['total']) < 0.011);
 
     check('sales rep cannot cancel a sale', $call('POST', '/sales/cancel', $rep, ['id' => $s2id, 'reason' => 'test'])[0] === 403);
     check('stock manager cannot cancel a sale', $call('POST', '/sales/cancel', $stock, ['id' => $s2id, 'reason' => 'test'])[0] === 403);
@@ -270,14 +278,14 @@ if ($rep && $stock) {
     [$code, $body, $type] = $raw('/sales/credit-note?id=' . $s4id . '&lang=fr', $rep);
     check('the cancelled sale has a credit note PDF', $code === 200 && str_starts_with($body, '%PDF') && str_contains($type, 'application/pdf'));
     $html = (new App\Services\CreditNoteService())->html(
-        (new App\Repositories\SaleRepository())->creditNoteData($tenant, $s4id),
-        (new App\Repositories\SaleRepository())->lines($s4id), ['title' => 'Avoir', 'issuedOn' => '', 'cancels' => '', 'invoiceDate' => '',
-        'customer' => '', 'taxId' => '', 'reason' => '', 'cancelledBy' => '', 'lines' => '', 'product' => '', 'qty' => '',
-        'unitPrice' => '', 'vat' => '', 'totalHt' => '', 'subtotal' => '', 'vatTotal' => '', 'credited' => '',
-        'stockNote' => '%s', 'footer' => '%s %s']);
+        (new App\Repositories\SaleRepository())->documentData($tenant, $s4id),
+        (new App\Repositories\SaleRepository())->lines($s4id), 'fr');
     check('...showing the AV number, the original FAC number, the reason and the amounts',
         str_contains($html, $corr['credit_note_number']) && str_contains($html, $s4['number'])
         && str_contains($html, 'Mauvaise quantité') && str_contains($html, number_format((float) $s4['total'], 2, '.', "\u{00A0}")));
+    check('...crediting the timbre fiscal too, under the seller header',
+        str_contains($html, 'Timbre fiscal') && str_contains($html, 'Matricule fiscal')
+        && abs((float) (new App\Repositories\SaleRepository())->documentData($tenant, $s4id)['stamp_duty'] - 1.0) < 0.0005);
     check('a confirmed sale has no credit note', $raw('/sales/credit-note?id=' . $s3['id'], $adminTok)[0] === 409);
     check('stock manager cannot download a credit note', $raw('/sales/credit-note?id=' . $s4id, $stock)[0] === 403);
 
@@ -322,6 +330,57 @@ if ($rep && $stock) {
         && ($call('POST', '/purchases', $fin, $more)[1]['number'] ?? '') === sprintf('BC-%s-%04d', $year,
             (int) $pdo->query("SELECT COUNT(*) FROM purchases WHERE number LIKE 'BC-$year-%'")->fetchColumn()));
     check('...and it is out of the payables', $payablesCancelled <= $kBefore['payables'] + 0.011);
+
+    // ── v1.4: the company (seller) and the invoice PDF ──
+    echo "Company settings\n";
+    check('only the admin reads the company details',
+        $call('GET', '/company', $adminTok)[0] === 200 && $call('GET', '/company', $rep)[0] === 403
+        && $call('GET', '/company', $stock)[0] === 403 && $call('GET', '/company', $fin)[0] === 403);
+    [, $co] = $call('GET', '/company', $adminTok);
+    check('the demo company has its address, phone, matricule fiscal and RC',
+        !empty($co['address']) && !empty($co['phone']) && !empty($co['tax_id']) && !empty($co['trade_register']));
+    check('only the admin changes them',
+        $call('POST', '/company', $rep, $co)[0] === 403 && $call('POST', '/company', $fin, $co)[0] === 403);
+    check('a company name is required', $call('POST', '/company', $adminTok, ['name' => ' '] + $co)[0] === 422);
+    [$code, $co2] = $call('POST', '/company', $adminTok, ['address' => '1 Rue du Test, Sfax'] + $co);
+    check('admin updates the address', $code === 200 && ($co2['address'] ?? '') === '1 Rue du Test, Sfax' && $co2['tax_id'] === $co['tax_id']);
+
+    echo "Invoice PDF\n";
+    [, $inv] = $call('POST', '/sales', $rep, $sale);
+    $call('POST', '/payments', $adminTok, ['sale_id' => $inv['id'], 'amount' => 1.5, 'method' => 'cash']);
+    [$code, $body, $type] = $raw('/sales/invoice?id=' . $inv['id'] . '&lang=fr', $rep);
+    check('sales rep downloads the invoice PDF', $code === 200 && str_starts_with($body, '%PDF') && str_contains($type, 'application/pdf'));
+    check('stock manager cannot', $raw('/sales/invoice?id=' . $inv['id'], $stock)[0] === 403);
+    check('an unknown sale is 404', $raw('/sales/invoice?id=nope', $rep)[0] === 404);
+    $sr = new App\Repositories\SaleRepository();
+    $doc = $sr->documentData($tenant, $inv['id']);
+    $fr = (new App\Services\InvoiceService())->html($doc, $sr->lines($inv['id']), 'fr');
+    $en = (new App\Services\InvoiceService())->html($doc, $sr->lines($inv['id']), 'en');
+    $fmt = fn(float $v) => number_format($v, 2, '.', "\u{00A0}");
+    check('it shows the seller: name, new address, phone, matricule fiscal and RC',
+        str_contains($fr, 'Épicerie El Baraka') && str_contains($fr, '1 Rue du Test, Sfax') && str_contains($fr, $co['phone'])
+        && str_contains($fr, $co['tax_id']) && str_contains($fr, $co['trade_register']));
+    check('...the FAC number, the customer, the invoice and due dates',
+        str_contains($fr, $inv['number']) && str_contains($fr, htmlspecialchars($doc['customer_name']))
+        && str_contains($fr, date('d/m/Y', strtotime($doc['created_at']))) && str_contains($fr, "Date d'échéance"));
+    check('...the totals: excl. VAT, VAT per rate, timbre 1.00, incl. VAT, paid 1.50 and the balance',
+        str_contains($fr, $fmt((float) $inv['subtotal_ht'])) && str_contains($fr, 'TVA ' . rtrim(rtrim(number_format((float) $sale['lines'][0]['vat_rate'], 2, '.', ''), '0'), '.'))
+        && str_contains($fr, 'Timbre fiscal') && str_contains($fr, $fmt(1.0)) && str_contains($fr, $fmt((float) $inv['total']))
+        && str_contains($fr, $fmt(1.5)) && str_contains($fr, $fmt(round((float) $inv['total'] - 1.5, 2))));
+    check('...in French or English', str_contains($fr, 'Facture') && str_contains($fr, 'Reste à payer')
+        && str_contains($en, 'Invoice') && str_contains($en, 'Balance due') && str_contains($en, 'Tax ID:'));
+    $byRate = App\Services\InvoiceService::vatByRate([
+        ['vat_rate' => 19, 'line_total' => 10, 'vat_amount' => 1.9], ['vat_rate' => 7, 'line_total' => 20, 'vat_amount' => 1.4],
+        ['vat_rate' => 19, 'line_total' => 5, 'vat_amount' => 0.95]]);
+    check('VAT is grouped per rate', array_keys($byRate) === ['7.00', '19.00'] && abs($byRate['19.00'][0] - 15) < 0.001 && abs($byRate['19.00'][1] - 2.85) < 0.001);
+    $type = $doc['customer_type'];
+    $withId = (new App\Services\InvoiceService())->html(['customer_type' => 'company', 'customer_tax_id' => '999/X'] + $doc, [], 'en');
+    $noId = (new App\Services\InvoiceService())->html(['customer_type' => 'individual', 'customer_tax_id' => '999/X'] + $doc, [], 'en');
+    check("the customer's matricule fiscal shows only for a company", str_contains($withId, '999/X') && !str_contains($noId, '999/X'));
+    $cancelledHtml = (new App\Services\InvoiceService())->html($sr->documentData($tenant, $s4id), $sr->lines($s4id), 'en');
+    check('a cancelled invoice still prints, marked with its credit note',
+        $raw('/sales/invoice?id=' . $s4id, $adminTok)[0] === 200 && str_contains($cancelledHtml, $corr['credit_note_number'])
+        && str_contains($cancelledHtml, 'Nothing is due'));
 }
 
 echo $failed ? "\n" . count($failed) . " failed\n" : "\nAll good\n";

@@ -31,6 +31,15 @@ mt_srand(20261111);
 const DEMO_TENANT = 'Épicerie El Baraka';
 const DEMO_ADMIN = 'admin@elbaraka.tn';
 const DEMO_PASSWORD = 'baraka2026';
+/// The seller printed on invoices and credit notes (Settings > Company).
+const DEMO_COMPANY = [
+    'address' => '27 Rue Habib Thameur, 3000 Sfax',
+    'phone' => '74 401 220',
+    'tax_id' => '1487523/K/A/M/000',
+    'trade_register' => 'B01238452019',
+];
+/// Timbre fiscal on every invoice, as the app adds it on new sales.
+const DEMO_STAMP_DUTY = 1.000;
 
 function uuid(): string { return Uuid::generate(); }
 function money(float $v): float { return round($v, 2); }
@@ -65,11 +74,14 @@ if (!$tenantId) {
     $u->execute([uuid(), $tenantId, DEMO_ADMIN, $hash, 'Mohamed Trabelsi', '74 401 220', 'admin']);
     $u->execute([uuid(), $tenantId, 'stock@elbaraka.tn', $hash, 'Sonia Ben Amor', '98 214 663', 'stock']);
     $u->execute([uuid(), $tenantId, 'ventes@elbaraka.tn', $hash, 'Karim Jlassi', '22 760 148', 'commercial']);
-    echo "Demo tenant and 3 users created (password " . DEMO_PASSWORD . ")\n";
+    // The password is never printed: this output can be on screen during a demo.
+    echo "Demo tenant and 3 users created (password: DEMO_PASSWORD in this file)\n";
 } else {
     $pdo->prepare('UPDATE tenants SET name = ? WHERE id = ?')->execute([DEMO_TENANT, $tenantId]);
     echo "Demo tenant found; its users and passwords are kept\n";
 }
+$pdo->prepare('UPDATE tenants SET address = ?, phone = ?, tax_id = ?, trade_register = ? WHERE id = ?')
+    ->execute([DEMO_COMPANY['address'], DEMO_COMPANY['phone'], DEMO_COMPANY['tax_id'], DEMO_COMPANY['trade_register'], $tenantId]);
 
 $adminId = $pdo->query(
     "SELECT id FROM users WHERE email = " . $pdo->quote(DEMO_ADMIN)
@@ -573,8 +585,8 @@ echo 'Purchases: ' . count($purchasesPlan) . "\n";
 // ───────────────────────── 9. Sales and customer payments ─────────────────────────
 $saleStmt = $pdo->prepare(
     'INSERT INTO sales (id, tenant_id, customer_id, warehouse_id, number, due_date,
-                        subtotal_ht, total_vat, total, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                        subtotal_ht, total_vat, stamp_duty, total, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 );
 $saleLineStmt = $pdo->prepare(
     'INSERT INTO sale_lines (id, sale_id, product_id, quantity, unit_price, vat_rate, line_total, vat_amount)
@@ -610,9 +622,11 @@ foreach ($salesPlan as $s) {
         $vat += $va;
         $rows[] = [$key, $qty, $price, $rate, $lt, $va];
     }
-    $total = money($sub + $vat);
+    // The timbre fiscal is part of the total, so every payment and balance
+    // below (they all start from $total) includes it.
+    $total = money($sub + $vat + DEMO_STAMP_DUTY);
     $saleStmt->execute([$id, $tenantId, $customers[$s['customer']], $warehouses['principal'],
-        sprintf('FAC-%s-%04d', $year, $n), $due, money($sub), money($vat), $total, 'confirmed', $createdAt]);
+        sprintf('FAC-%s-%04d', $year, $n), $due, money($sub), money($vat), DEMO_STAMP_DUTY, $total, 'confirmed', $createdAt]);
     foreach ($rows as [$key, $qty, $price, $rate, $lt, $va]) {
         $saleLineStmt->execute([uuid(), $id, $products[$key], $qty, $price, $rate, $lt, $va]);
         $moveStmt->execute([uuid(), $tenantId, $products[$key], $warehouses['principal'],
@@ -832,7 +846,7 @@ $pdo->commit();
 // ─────────────────── 11. What the demo will show ───────────────────
 echo str_repeat('-', 56) . "\n";
 $q = fn(string $sql) => $pdo->query($sql)->fetchColumn();
-$revenueMonth = $q("SELECT COALESCE(SUM(total),0) FROM sales WHERE tenant_id=$t
+$revenueMonth = $q("SELECT COALESCE(SUM(subtotal_ht),0) FROM sales WHERE tenant_id=$t AND status <> 'cancelled'
                     AND YEAR(created_at)=YEAR(NOW()) AND MONTH(created_at)=MONTH(NOW())");
 $today = $q("SELECT COUNT(*) FROM sales WHERE tenant_id=$t AND DATE(created_at)=CURDATE()");
 $stock = $pdo->query(
@@ -841,11 +855,12 @@ $stock = $pdo->query(
      FROM products pr LEFT JOIN stock_movements sm ON sm.product_id = pr.id
      WHERE pr.tenant_id=$t GROUP BY pr.id HAVING qty <= pr.min_threshold ORDER BY qty"
 )->fetchAll(PDO::FETCH_ASSOC);
-printf("Revenue this month : %s DT\n", number_format((float) $revenueMonth, 2, '.', ' '));
+printf("Revenue this month : %s DT excl. VAT\n", number_format((float) $revenueMonth, 2, '.', ' '));
 printf("Sales today        : %d\n", $today);
 printf("This month vs last : %+.1f%% (same day range, as on the dashboard)\n", $plannedGrowth ?? 0);
 $receivable = (float) $q("SELECT COALESCE(SUM(s.total),0) - COALESCE((SELECT SUM(p.amount) FROM payments p
-                          JOIN sales s2 ON s2.id = p.sale_id WHERE s2.tenant_id=$t),0) FROM sales s WHERE s.tenant_id=$t");
+                          JOIN sales s2 ON s2.id = p.sale_id WHERE s2.tenant_id=$t AND s2.status <> 'cancelled'),0)
+                          FROM sales s WHERE s.tenant_id=$t AND s.status <> 'cancelled'");
 $payable = (float) $q("SELECT COALESCE(SUM(pu.total),0) - COALESCE((SELECT SUM(p.amount) FROM payments p
                        JOIN purchases pu2 ON pu2.id = p.purchase_id WHERE pu2.tenant_id=$t),0) FROM purchases pu WHERE pu.tenant_id=$t");
 printf("To collect         : %s DT\n", number_format($receivable, 2, '.', ' '));
@@ -856,4 +871,4 @@ foreach ($stock as $s) {
         $s['name'], (int) $s['qty'], (int) $s['min_threshold']);
 }
 printf("Dormant products   : %s\n", implode(', ', array_map(fn($k) => $productData[$k][0], $dormant)));
-echo "Done. Sign in with " . DEMO_ADMIN . " / " . DEMO_PASSWORD . " (if the users were created by this script).\n";
+echo "Done. Sign in with " . DEMO_ADMIN . " (password: DEMO_PASSWORD at the top of this file).\n";

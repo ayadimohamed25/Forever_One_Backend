@@ -3,6 +3,7 @@ namespace App\Controllers;
 use App\Repositories\SaleRepository;
 use App\Services\AuditService;
 use App\Services\CreditNoteService;
+use App\Services\InvoiceService;
 
 class SaleController extends BaseController {
     public function index(): void {
@@ -168,12 +169,44 @@ class SaleController extends BaseController {
         }
 
         $pdf = (new CreditNoteService())->render(
-            $repo->creditNoteData($claims['tenant_id'], $sale['id']),
+            $repo->documentData($claims['tenant_id'], $sale['id']),
             $repo->lines($sale['id']),
             $locale,
         );
+        $this->sendPdf($pdf, $sale['credit_note_number'] . '.pdf', $locale);
+    }
 
-        $filename = $sale['credit_note_number'] . '.pdf';
+    /// The invoice (facture, FAC-YYYY-NNNN) as a PDF: seller, customer, lines,
+    /// VAT per rate, timbre fiscal, total, paid and balance. A cancelled
+    /// invoice is still printable, marked cancelled with its credit note.
+    public function invoice(): void {
+        $claims = $this->authorize('view_sales');
+        $locale = ReportController::reportLanguage($_GET);
+        $repo = new SaleRepository();
+        $sale = $repo->findById($claims['tenant_id'], (string) ($_GET['id'] ?? ''));
+
+        if (!$sale) {
+            header('Content-Type: application/json');
+            http_response_code(404);
+            echo json_encode(['error' => 'NOT_FOUND']);
+            return;
+        }
+        if (($sale['status'] ?? '') === 'draft' || empty($sale['number'])) {
+            header('Content-Type: application/json');
+            http_response_code(409);
+            echo json_encode(['error' => 'NOT_ISSUED']);
+            return;
+        }
+
+        $pdf = (new InvoiceService())->render(
+            $repo->documentData($claims['tenant_id'], $sale['id']),
+            $repo->lines($sale['id']),
+            $locale,
+        );
+        $this->sendPdf($pdf, $sale['number'] . '.pdf', $locale);
+    }
+
+    private function sendPdf(string $pdf, string $filename, string $locale): void {
         header('Content-Type: application/pdf');
         header('Content-Disposition: attachment; filename="' . $filename . '"');
         header('Content-Length: ' . strlen($pdf));

@@ -231,6 +231,7 @@ CREATE TABLE `sales` (
   `number` varchar(30) DEFAULT NULL,
   `subtotal_ht` decimal(10,2) NOT NULL DEFAULT 0.00,
   `total_vat` decimal(10,2) NOT NULL DEFAULT 0.00,
+  `stamp_duty` decimal(10,3) NOT NULL DEFAULT 0.000,
   `reference` varchar(100) DEFAULT NULL,
   `due_date` date DEFAULT NULL,
   `total` decimal(10,2) NOT NULL DEFAULT 0.00,
@@ -297,6 +298,10 @@ CREATE TABLE `suppliers` (
 CREATE TABLE `tenants` (
   `id` char(36) NOT NULL,
   `name` varchar(255) NOT NULL,
+  `address` varchar(500) DEFAULT NULL,
+  `phone` varchar(50) DEFAULT NULL,
+  `tax_id` varchar(50) DEFAULT NULL,
+  `trade_register` varchar(50) DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
