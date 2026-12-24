@@ -13,8 +13,11 @@
  *   2-3 low-stock products, 1 out of stock, 3 dormant (no sale in 30+ days);
  *   supplier deliveries mostly on time, some late, one pending and late.
  *
- * Deterministic: the same "shape" every run (fixed random seed), shifted to
- * today's date, so a demo always shows the same story.
+ * Deterministic: the same data on every run, whatever the day or the time
+ * (fixed random seed; the story is built in "days ago" and never reads the
+ * real weekday, hour or day of the month), with every date shifted so the
+ * last day is today. SEED_NOW="YYYY-MM-DD HH:MM" in the environment moves
+ * that "today" (tests/seed_check.php seeds at two moments and compares).
  */
 
 require __DIR__ . '/../vendor/autoload.php';
@@ -44,9 +47,18 @@ const DEMO_STAMP_DUTY = 1.000;
 
 function uuid(): string { return Uuid::generate(); }
 function money(float $v): float { return round($v, 2); }
-/** A datetime N days ago (fractional days allowed), at a business hour. */
+/** The seed's "now": the real time, or SEED_NOW for the determinism check. */
+function seedNow(): int {
+    static $now = null;
+    if ($now === null) {
+        $fixed = getenv('SEED_NOW');
+        $now = $fixed ? (strtotime($fixed) ?: time()) : time();
+    }
+    return $now;
+}
+/** A datetime N days ago, at a business hour. */
 function at(int $daysAgo, string $hm): string {
-    return date('Y-m-d ' . $hm . ':00', strtotime("-$daysAgo days"));
+    return date('Y-m-d ' . $hm . ':00', strtotime("-$daysAgo days", seedNow()));
 }
 function plusDays(string $datetime, int $days): string {
     return date('Y-m-d H:i:s', strtotime($datetime . " +$days days"));
@@ -221,9 +233,11 @@ function lineQty(string $key): int {
 
 // ───────────────────────── 4. The sales plan ─────────────────────────
 // About one sale per business day over the last 60 days, spread evenly with
-// normal day-to-day variation (quieter Sundays, busier Saturdays) and a mild
-// upward trend. Today only gets the sales its elapsed opening hours allow,
-// so today's bar is never out of proportion.
+// normal day-to-day variation (one closed day a week, a busier day before it)
+// and a mild upward trend. Built in "days ago" only, never from the real
+// weekday or hour, so every run gives the same sales: the closed day is
+// every 7th day counted back from today (3, 10, 17… days ago), and today
+// always has its two sales, placed shortly before the seed runs.
 function saleTotal(array $lines, array $productData): float {
     $t = 0.0;
     foreach ($lines as [$key, $qty]) {
@@ -233,22 +247,14 @@ function saleTotal(array $lines, array $productData): float {
 }
 
 $salesPlan = [];
-$nowHour = (int) date('G');
 for ($daysAgo = 60; $daysAgo >= 0; $daysAgo--) {
-    $weekday = (int) date('w', strtotime("-$daysAgo days")); // 0 = Sunday
     $roll = rnd(1, 100);
+    $busier = rnd(1, 100) <= 40;                              // always drawn: same stream every run
     $count = $roll <= 88 ? 1 : 2;                            // every open day has sales
-    if ($weekday === 0) $count = 0;                           // Sunday: closed
-    if ($weekday === 6 && $count < 2 && rnd(1, 100) <= 40) $count++; // Saturday: busier
-    if ($daysAgo === 0) {
-        // Opening hours 8:00-19:00: only the share of the day already gone,
-        // but at least one sale once the shop has been open an hour, so
-        // the demo always has activity today.
-        $elapsed = max(0, min(11, $nowHour - 8)) / 11;
-        $count = $nowHour >= 9 ? max(1, (int) round(2 * $elapsed)) : 0;
-    }
+    if ($daysAgo % 7 === 3) $count = 0;                       // the closed day
+    if ($daysAgo % 7 === 4 && $count < 2 && $busier) $count++; // the day before: busier
+    if ($daysAgo === 0) $count = 2;                           // today: two sales so far
     for ($k = 0; $k < $count; $k++) {
-        $lastHour = $daysAgo === 0 ? max(8, min(18, $nowHour - 1)) : 18;
         $lines = [];
         $pool = $sellable;
         shuffle($pool);
@@ -256,16 +262,23 @@ for ($daysAgo = 60; $daysAgo >= 0; $daysAgo--) {
             $lines[] = [$key, lineQty($key)];
         }
         // A corner shop's ticket: trim quantities so one sale stays under
-        // ~200 DT (today: in proportion to the part of the day already gone).
-        $cap = $daysAgo === 0 ? max(60, 200 * max(0, min(11, $nowHour - 8)) / 11) : 200;
+        // ~200 DT (today's two: smaller, the day has only started).
+        $cap = $daysAgo === 0 ? 90 : 200;
         while (saleTotal($lines, $productData) > $cap) {
             $i = array_search(max(array_column($lines, 1)), array_column($lines, 1));
             if ($lines[$i][1] <= 1) break;
             $lines[$i][1] = max(1, min($lines[$i][1] - 1, (int) floor($lines[$i][1] * 0.7)));
         }
+        $hour = hourBetween(8, 18);                           // always drawn
+        if ($daysAgo === 0) {
+            // Today's two sales: 95 and 40 minutes before the seed runs
+            // (never before midnight), so they are never in the future.
+            $todayStart = strtotime('today', seedNow());
+            $hour = date('H:i', max($todayStart, seedNow() - ($k === 0 ? 95 : 40) * 60));
+        }
         $salesPlan[] = [
             'days' => $daysAgo,
-            'hour' => hourBetween(8, $lastHour),
+            'hour' => $hour,
             'customer' => $customerPool[array_rand($customerPool)],
             'lines' => $lines,
         ];
@@ -282,122 +295,25 @@ foreach ($dormant as $key) {
 // The out-of-stock product sold its last units recently.
 $salesPlan[] = ['days' => 2, 'hour' => '16:40', 'customer' => 'ennour', 'lines' => [['semoule', 4]]];
 
-// "Revenue this month" must never be 0, and its trend must read normally,
-// even when the seed runs on the 1st or the 2nd (a Sunday 1st is closed, and
-// today only gets sales from 9:00). The dashboard compares this month with
-// the SAME day range of last month (the 1st up to the same moment), so both
-// windows get at least two sales:
-// - this month: on the 1st during opening hours, or (seeding on the 1st
-//   itself) earlier today;
-// - last month: at the same point of its month as this month's sales.
-// The trend tuning below then lands the growth between +8% and +20%.
-$thisStart = strtotime(date('Y-m-01 00:00:00'));
-$prevStart = strtotime(date('Y-m-01 00:00:00', strtotime('first day of last month')));
-// Now minus one month the way MySQL counts it (DATE_SUB clamps 31 March to
-// 28/29 February; PHP's '-1 month' would give 3 March).
-$prevEnd = strtotime(date('Y-m-', $prevStart)
-    . sprintf('%02d', min((int) date('j'), (int) date('t', $prevStart)))
-    . date(' H:i:s'));
-$firstDaysAgo = (int) date('j') - 1;              // days ago of the 1st
+// No "this month vs last month" tuning: it would depend on the day of the
+// month the seed runs. Revenue this month is never 0 (today has two sales),
+// and Home's 7 / 30-day comparison is tuned below in "days ago".
 $saleTs = fn(array $s): int => strtotime(at($s['days'], $s['hour']));
-$countIn = function (int $from, int $to) use (&$salesPlan, $saleTs): int {
-    $n = 0;
-    foreach ($salesPlan as $s) {
-        $ts = $saleTs($s);
-        if ($ts >= $from && $ts < $to) $n++;
-    }
-    return $n;
-};
-$addSaleAt = function (int $ts) use (&$salesPlan, $sellable, $productData, $customerPool): void {
-    $lines = [];
-    $pool = $sellable;
-    shuffle($pool);
-    foreach (array_slice($pool, 0, rnd(1, 2)) as $key) {
-        $lines[] = [$key, lineQty($key)];
-    }
-    while (saleTotal($lines, $productData) > 150) {
-        $i = array_search(max(array_column($lines, 1)), array_column($lines, 1));
-        if ($lines[$i][1] <= 1) break;
-        $lines[$i][1] = max(1, min($lines[$i][1] - 1, (int) floor($lines[$i][1] * 0.7)));
-    }
-    $daysAgo = (int) round((strtotime('today') - strtotime(date('Y-m-d', $ts))) / 86400);
-    $salesPlan[] = ['days' => $daysAgo, 'hour' => date('H:i', $ts),
-        'customer' => $customerPool[array_rand($customerPool)], 'lines' => $lines];
-};
-
-for ($try = 0; $try < 10 && $countIn($thisStart, time() + 1) < 2; $try++) {
-    $addSaleAt($firstDaysAgo > 0
-        ? strtotime(date('Y-m-01 ') . hourBetween(9, 17))
-        // Seeding on the 1st: half an hour to an hour ago, never before midnight.
-        : max($thisStart, time() - 1800 - rnd(0, 1800)));
-}
-$k = 0;
-// (Guarded: at 00:00:00 on the 1st last month's window is empty.)
-while ($prevEnd > $prevStart && $k < 10 && $countIn($prevStart, $prevEnd) < 2) {
-    // Mirror this month's sales, in order, onto last month.
-    $thisMonth = array_values(array_filter(array_map($saleTs, $salesPlan),
-        fn($ts) => $ts >= $thisStart && $ts <= time()));
-    sort($thisMonth);
-    $ts = $prevStart + ($thisMonth[$k % count($thisMonth)] - $thisStart);
-    if ($ts >= $prevEnd) $ts = $prevStart + (int) (($prevEnd - $prevStart) * rnd(10, 90) / 100);
-    $addSaleAt($ts);
-    $k++;
-}
 // Oldest first, so the invoice numbers follow the dates.
 usort($salesPlan, fn($a, $b) => [$b['days'], $a['hour']] <=> [$a['days'], $b['hour']]);
-
-// Tune the trend so "this month vs last month" (same day range, as the
-// dashboard computes it) lands between +8% and +20%: scale the quantities
-// of this month's sales until the ratio fits ($thisStart, $prevStart and
-// $prevEnd are set above).
-$growth = function () use (&$salesPlan, $productData, $thisStart, $prevStart, $prevEnd): ?float {
-    $cur = $prev = 0.0;
-    foreach ($salesPlan as $s) {
-        $ts = strtotime(at($s['days'], $s['hour']));
-        $total = saleTotal($s['lines'], $productData);
-        if ($ts >= $thisStart) $cur += $total;
-        elseif ($ts >= $prevStart && $ts < $prevEnd) $prev += $total;
-    }
-    return $prev > 0 ? ($cur - $prev) / $prev * 100 : null;
-};
-for ($try = 0; $try < 12; $try++) {
-    $g = $growth();
-    if ($g === null || ($g >= 11 && $g <= 17)) break; // aim mid-range of +8..20%
-    // Split the correction between both months (sqrt each way) so no
-    // single month gets oversized tickets.
-    $factor = sqrt(max(0.5, min(2.0, 1.14 / (1 + $g / 100))));
-    foreach ($salesPlan as &$s) {
-        $ts = strtotime(at($s['days'], $s['hour']));
-        if ($ts >= $thisStart) $f = $factor;
-        elseif ($ts >= $prevStart && $ts < $prevEnd) $f = 1 / $factor;
-        else continue;
-        foreach ($s['lines'] as &$line) {
-            $line[1] = max(1, (int) round($line[1] * $f));
-        }
-        unset($line);
-    }
-    unset($s);
-}
-$plannedGrowth = $growth();
 
 // Home's chart compares the last 7 / 30 days with the 7 / 30 days before
 // (dashed line). A shop that grows steadily sells a little more in each
 // window than in the one before: the older window must land at 80-92% of
 // the recent one (a +9..25% rise, never a fall, never a doubling). Only
-// the older window's sales change, and never those the month tuning above
-// just set (this month, and last month's same day range), so the month
-// figure keeps its value. Runs before the opening stock is worked out, so
-// stock still adds up.
+// the older window's sales change. Runs before the opening stock is worked
+// out, so stock still adds up.
 $windowTotal = function (int $from, int $to) use (&$salesPlan, $productData): float {
     $t = 0.0;
     foreach ($salesPlan as $s) {
         if ($s['days'] >= $from && $s['days'] <= $to) $t += saleTotal($s['lines'], $productData);
     }
     return $t;
-};
-$tuned = function (array $s) use ($thisStart, $prevStart, $prevEnd): bool {
-    $ts = strtotime(at($s['days'], $s['hour']));
-    return $ts >= $thisStart || ($ts >= $prevStart && $ts < $prevEnd);
 };
 for ($guard = 0; $guard < 3000; $guard++) {
     $w = null; $dir = 0;
@@ -411,7 +327,7 @@ for ($guard = 0; $guard < 3000; $guard++) {
     // gains a unit on its first line (tickets stay under ~200 DT).
     $best = null;
     foreach ($salesPlan as $i => $s) {
-        if ($s['days'] < $w || $s['days'] > 2 * $w - 1 || $tuned($s)) continue;
+        if ($s['days'] < $w || $s['days'] > 2 * $w - 1) continue;
         if ($dir < 0) {
             foreach ($s['lines'] as $j => [$key, $qty]) {
                 if ($qty > 1 && ($best === null || $qty > $best[2])) $best = [$i, $j, $qty];
@@ -528,7 +444,7 @@ $paymentStmt = $pdo->prepare(
 
 usort($purchasesPlan, fn($a, $b) => $b[0] <=> $a[0]);
 $audit = []; // [action, entity type, entity id, when, details, who] for section 11
-$year = date('Y');
+$year = date('Y', seedNow());
 $n = 0;
 foreach ($purchasesPlan as [$daysAgo, $supplierKey, $lines, $status, $delivery, $payment]) {
     $n++;
@@ -538,14 +454,14 @@ foreach ($purchasesPlan as [$daysAgo, $supplierKey, $lines, $status, $delivery, 
     $expected = date('Y-m-d', strtotime(dateOnly($createdAt) . " +$lead days"));
     if ($delivery === 'pending') {
         // Ordered 9 days ago, expected 6 days ago: a late pending delivery.
-        $expected = date('Y-m-d', strtotime('-6 days'));
+        $expected = date('Y-m-d', strtotime('-6 days', seedNow()));
     }
     $receivedDate = match ($delivery) {
         'on_time' => date('Y-m-d', strtotime($expected . ' -' . rnd(0, 1) . ' days')),
         'late'    => date('Y-m-d', strtotime($expected . ' +' . rnd(2, 5) . ' days')),
         default   => null,
     };
-    if ($receivedDate !== null && $receivedDate > date('Y-m-d')) $receivedDate = date('Y-m-d');
+    if ($receivedDate !== null && $receivedDate > date('Y-m-d', seedNow())) $receivedDate = date('Y-m-d', seedNow());
 
     $sub = $vat = 0;
     $rows = [];
@@ -601,7 +517,7 @@ $saleLineStmt = $pdo->prepare(
 // the oldest unpaid one. Everything else is paid or not yet due.
 $overdueCustomers = ['majestic', 'golfe', 'ali'];
 $partialCustomers = ['oliviers', 'bahja', 'ennour'];
-$today = date('Y-m-d');
+$today = date('Y-m-d', seedNow());
 $stats = ['paid' => 0, 'partial' => 0, 'overdue' => 0, 'open' => 0];
 $invoices = []; // customer key => [[id, total, createdAt, due, daysAgo], ...] in date order
 $n = 0;
@@ -705,7 +621,7 @@ $unpaidPurchases = $pdo->query(
 )->fetchAll(PDO::FETCH_ASSOC);
 foreach ($unpaidPurchases as $pu) {
     if ($net() >= 600) break;
-    $paidAt = min(date('Y-m-d H:i:s'), plusDays($pu['created_at'], 6));
+    $paidAt = min(date('Y-m-d H:i:s', seedNow()), plusDays($pu['created_at'], 6));
     $paymentId = uuid();
     $paymentStmt->execute([$paymentId, $tenantId, null, $pu['id'], $pu['total'], 'bank_transfer', $paidAt]);
     $audit[] = ['record_payment', 'payment', $paymentId, $paidAt, ['amount' => (float) $pu['total']], 'admin'];
@@ -735,17 +651,19 @@ $who = [
     'stock' => $userIds['stock@elbaraka.tn'] ?? $adminId,
     'sales' => $userIds['ventes@elbaraka.tn'] ?? $adminId,
 ];
-$nowTs = time();
+$nowTs = seedNow();
 $recent = array_values(array_filter($audit,
-    fn($a) => strtotime($a[3]) >= strtotime('-6 days') && strtotime($a[3]) <= $nowTs));
+    fn($a) => strtotime($a[3]) >= strtotime('-6 days', $nowTs) && strtotime($a[3]) <= $nowTs));
 usort($recent, fn($a, $b) => strcmp($b[3], $a[3]));
 $entries = array_slice($recent, 0, 18);
 
 // Each user signs in on most mornings.
 for ($d = 0; $d <= 5; $d++) {
     foreach (['admin' => '08', 'sales' => '08', 'stock' => '07'] as $role => $h) {
-        $when = date('Y-m-d', strtotime("-$d days")) . sprintf(' %s:%02d:00', $h, rnd(10, 55));
-        if (strtotime($when) > $nowTs || rnd(1, 100) > 60) continue;
+        // Both draws first, so the time of day never changes what is drawn.
+        $when = date('Y-m-d', strtotime("-$d days", $nowTs)) . sprintf(' %s:%02d:00', $h, rnd(10, 55));
+        $skip = rnd(1, 100) > 60;
+        if (strtotime($when) > $nowTs || $skip) continue;
         $entries[] = ['login', 'user', $who[$role], $when, null, $role];
     }
 }
@@ -788,13 +706,13 @@ $pdo->exec(
 // back through a visible "return" movement. An unpaid sale not yet due.
 $cancel = $pdo->query(
     "SELECT s.id, s.number, s.created_at FROM sales s
-     WHERE s.tenant_id = $t AND s.status = 'confirmed' AND s.due_date >= CURDATE()
-       AND s.created_at < NOW() - INTERVAL 1 DAY
+     WHERE s.tenant_id = $t AND s.status = 'confirmed' AND s.due_date >= " . $pdo->quote(date('Y-m-d', seedNow())) . "
+       AND s.created_at < " . $pdo->quote(date('Y-m-d 00:00:00', seedNow())) . "
        AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.sale_id = s.id)
      ORDER BY s.created_at DESC LIMIT 1"
 )->fetch(PDO::FETCH_ASSOC);
 if ($cancel) {
-    $creditNote = 'AV-' . date('Y') . '-0001';
+    $creditNote = 'AV-' . date('Y', seedNow()) . '-0001';
     $pdo->prepare(
         "UPDATE sales SET status = 'cancelled', credit_note_number = ?, cancelled_at = ?,
                 cancelled_by = ?, cancel_reason = ? WHERE id = ?"
@@ -849,8 +767,8 @@ $pdo->commit();
 echo str_repeat('-', 56) . "\n";
 $q = fn(string $sql) => $pdo->query($sql)->fetchColumn();
 $revenueMonth = $q("SELECT COALESCE(SUM(subtotal_ht),0) FROM sales WHERE tenant_id=$t AND status <> 'cancelled'
-                    AND YEAR(created_at)=YEAR(NOW()) AND MONTH(created_at)=MONTH(NOW())");
-$today = $q("SELECT COUNT(*) FROM sales WHERE tenant_id=$t AND DATE(created_at)=CURDATE()");
+                    AND DATE_FORMAT(created_at, '%Y-%m') = " . $pdo->quote(date('Y-m', seedNow())));
+$today = $q("SELECT COUNT(*) FROM sales WHERE tenant_id=$t AND DATE(created_at) = " . $pdo->quote(date('Y-m-d', seedNow())));
 $stock = $pdo->query(
     "SELECT pr.name, pr.min_threshold,
             COALESCE(SUM(CASE WHEN sm.type='in' THEN sm.quantity WHEN sm.type='out' THEN -sm.quantity ELSE 0 END),0) AS qty
@@ -859,7 +777,6 @@ $stock = $pdo->query(
 )->fetchAll(PDO::FETCH_ASSOC);
 printf("Revenue this month : %s DT excl. VAT\n", number_format((float) $revenueMonth, 2, '.', ' '));
 printf("Sales today        : %d\n", $today);
-printf("This month vs last : %+.1f%% (same day range, as on the dashboard)\n", $plannedGrowth ?? 0);
 $receivable = (float) $q("SELECT COALESCE(SUM(s.total),0) - COALESCE((SELECT SUM(p.amount) FROM payments p
                           JOIN sales s2 ON s2.id = p.sale_id WHERE s2.tenant_id=$t AND s2.status <> 'cancelled'),0)
                           FROM sales s WHERE s.tenant_id=$t AND s.status <> 'cancelled'");

@@ -94,6 +94,7 @@ The demo password is defined at the top of `database/seed_demo.php`. Change it b
 ```
 php tests/roles_check.php
 php tests/follow_ups_check.php
+php tests/seed_check.php      # the demo seed gives the same data on every run
 ```
 
-The tests never touch the demo database. Each run drops and recreates a separate `forever_one_test` database (from `database/schema.sql`, then `migrate.php` and `seed_demo.php`), starts PHP's built-in web server on it for the HTTP checks, and refuses to run on any database whose name does not end in `_test`. Invoices in the demo database are numbered without gaps, so a test must not create or delete one there. `seed_demo.php` also resets the document counters, so the first invoice after a reseed follows the last seeded number.
+The tests never touch the demo database. Each run drops and recreates a separate `forever_one_test` database (from `database/schema.sql`, then `migrate.php` and `seed_demo.php`), starts PHP's built-in web server on it for the HTTP checks, and refuses to run on any database whose name does not end in `_test`. Invoices in the demo database are numbered without gaps, so a test must not create or delete one there. `seed_demo.php` also resets the document counters, so the first invoice after a reseed follows the last seeded number. The seed is deterministic: every run gives the same sales, purchases, payments and stock, with dates ending today.

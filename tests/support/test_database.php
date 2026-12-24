@@ -97,8 +97,9 @@ final class TestDatabase {
         return self::http($base, 'POST', '/auth/login', null, ['email' => $email, 'password' => self::demoPassword()])[1]['token'] ?? null;
     }
 
-    private static function run(array $cmd): void {
-        $p = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, self::root(), array_merge(getenv(), self::$env));
+    /** Runs a PHP script on the test database (extra environment variables allowed). */
+    public static function run(array $cmd, array $env = []): void {
+        $p = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, self::root(), array_merge(getenv(), self::$env, $env));
         $out = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
         if (proc_close($p) !== 0) { fwrite(STDERR, "Failed: " . basename($cmd[1]) . "\n$out\n"); exit(2); }
     }
