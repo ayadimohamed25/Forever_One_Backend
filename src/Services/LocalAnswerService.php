@@ -1,6 +1,7 @@
 <?php
 namespace App\Services;
 
+use App\Repositories\RevenueComparison;
 use App\Config\Database;
 use App\Repositories\CustomerRepository;
 use App\Repositories\PredictionRepository;
@@ -268,34 +269,17 @@ class LocalAnswerService {
         return $text;
     }
 
-    /// Sales for the month, then the cash position and the stock — the same
+    /// Sales over the last 30 days, then the cash position and the stock — the same
     /// six figures the dashboard shows.
     private function activity(string $tenantId, bool $fr): string {
         $pdo = Database::connect();
 
-        // ── This month against last month ──
-        $stmt = $pdo->prepare(
-            "SELECT COALESCE(SUM(subtotal_ht), 0) AS total, COUNT(*) AS count
-             FROM sales
-             WHERE tenant_id = ? AND status <> 'cancelled' AND created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')"
-        );
-        $stmt->execute([$tenantId]);
-        $current = $stmt->fetch(\PDO::FETCH_ASSOC);
-
-        $stmt = $pdo->prepare(
-            "SELECT COALESCE(SUM(subtotal_ht), 0) AS total, COUNT(*) AS count
-             FROM sales
-             WHERE tenant_id = ? AND status <> 'cancelled'
-               AND created_at >= DATE_FORMAT(NOW() - INTERVAL 1 MONTH, '%Y-%m-01')
-               AND created_at <  DATE_FORMAT(NOW(), '%Y-%m-01')"
-        );
-        $stmt->execute([$tenantId]);
-        $previous = $stmt->fetch(\PDO::FETCH_ASSOC);
-
-        $currentTotal = (float) $current['total'];
-        $currentCount = (int) $current['count'];
-        $previousTotal = (float) $previous['total'];
-        $previousCount = (int) $previous['count'];
+        // ── Last 30 days against the 30 days before (as on Home and in the report) ──
+        $rev = RevenueComparison::compute($pdo, $tenantId);
+        $currentTotal = $rev['revenue'];
+        $currentCount = $rev['count'];
+        $previousTotal = $rev['previous_revenue'];
+        $previousCount = $rev['previous_count'];
 
         // ── Money owed, both ways ──
         $receivables = 0.0;
@@ -334,21 +318,19 @@ class LocalAnswerService {
 
         if ($this->can('view_sales')) {
         $lines[] = $fr
-            ? "Ce mois-ci : **{$this->dt($currentTotal)} HT** sur **$currentCount ventes**."
-            : "This month: **{$this->dt($currentTotal)} excl. VAT** across **$currentCount sales**.";
+            ? "30 derniers jours : **{$this->dt($currentTotal)} HT** sur **$currentCount ventes**."
+            : "Last 30 days: **{$this->dt($currentTotal)} excl. VAT** across **$currentCount sales**.";
 
         if ($previousTotal > 0.009) {
-            $change = ($currentTotal - $previousTotal) / $previousTotal * 100;
-            $sign = $change >= 0 ? '+' : '−';
-            $value = number_format(abs($change), 1, '.', '');
+            $change = RevenueComparison::formatGrowth($rev['growth_percent']);
 
             $lines[] = $fr
-                ? "Mois dernier : **{$this->dt($previousTotal)} HT** sur **$previousCount ventes** — soit **$sign$value %** ce mois-ci."
-                : "Last month: **{$this->dt($previousTotal)} excl. VAT** across **$previousCount sales** — that is **$sign$value %** this month.";
+                ? "30 jours précédents : **{$this->dt($previousTotal)} HT** sur **$previousCount ventes**, soit **$change**."
+                : "Previous 30 days: **{$this->dt($previousTotal)} excl. VAT** across **$previousCount sales**, so **$change**.";
         } else {
             $lines[] = $fr
-                ? 'Aucune vente le mois dernier, pas de comparaison possible.'
-                : 'No sales last month, so there is nothing to compare with.';
+                ? 'Aucune vente sur les 30 jours précédents, pas de comparaison possible.'
+                : 'No sales in the previous 30 days, so there is nothing to compare with.';
         }
 
         }

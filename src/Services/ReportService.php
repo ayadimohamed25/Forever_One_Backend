@@ -1,6 +1,7 @@
 <?php
 namespace App\Services;
 
+use App\Repositories\RevenueComparison;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 
@@ -16,7 +17,9 @@ class ReportService {
         'en' => [
             'title' => 'Director report',
             'generatedOn' => 'Generated on',
-            'revenue' => 'Revenue',
+            'revenue' => 'Revenue excl. VAT · last 30 days',
+            'vsPrevious' => 'vs previous 30 days',
+            'noComparison' => 'no sales in the previous 30 days',
             'receivables' => 'Receivables',
             'payables' => 'Payables',
             'stockAlerts' => 'Stock alerts',
@@ -56,7 +59,9 @@ class ReportService {
         'fr' => [
             'title' => 'Rapport dirigeant',
             'generatedOn' => 'Généré le',
-            'revenue' => 'Chiffre d\'affaires',
+            'revenue' => 'CA HT · 30 derniers jours',
+            'vsPrevious' => 'vs 30 jours précédents',
+            'noComparison' => 'aucune vente les 30 jours précédents',
             'receivables' => 'Créances',
             'payables' => 'Dettes',
             'stockAlerts' => 'Alertes stock',
@@ -95,9 +100,13 @@ class ReportService {
         ],
     ];
 
-    public function generateDirectorReport(array $data, string $locale = 'en'): string {
+    /** The report's HTML, before dompdf turns it into a PDF. */
+    public function html(array $data, string $locale = 'en'): string {
         $this->t = self::TRANSLATIONS[$locale] ?? self::TRANSLATIONS['en'];
+        return $this->buildHtml($data);
+    }
 
+    public function generateDirectorReport(array $data, string $locale = 'en'): string {
         // Inter, the app's font, from resources/fonts (dompdf caches the
         // converted metrics in storage/fonts).
         $root = dirname(__DIR__, 2);
@@ -109,7 +118,7 @@ class ReportService {
         $options->set('defaultFont', 'Inter');
 
         $dompdf = new Dompdf($options);
-        $dompdf->loadHtml($this->buildHtml($data), 'UTF-8');
+        $dompdf->loadHtml($this->html($data, $locale), 'UTF-8');
         $dompdf->setPaper('A4', 'portrait');
         $dompdf->render();
 
@@ -125,7 +134,14 @@ class ReportService {
         $receivables = (float) $d['receivables'];
         $alerts = (int) $d['low_stock_count'];
 
-        $revenueText = $this->dt((float) $d['revenue']);
+        // RevenueComparison::compute(): the figures Home and the Copilot show.
+        $rev = $d['revenue'];
+        $revenueText = $this->dt((float) $rev['revenue']);
+        $growth = RevenueComparison::formatGrowth($rev['growth_percent']);
+        $revenueSub = $growth === null
+            ? $this->e($t['noComparison'])
+            : '<span class="' . ($rev['growth_percent'] >= 0 ? 'up' : 'down') . "\">{$growth}</span> "
+                . $this->e($t['vsPrevious']) . ' (' . $this->dt((float) $rev['previous_revenue']) . ')';
         $receivablesText = $this->dt($receivables);
         $payablesText = $this->dt((float) $d['payables']);
         $receivablesClass = $receivables > 0.009 ? 'kpi kpi-warning' : 'kpi';
@@ -152,7 +168,7 @@ class ReportService {
 <div class="content">
 
 <table class="kpis"><tr>
-  <td class="kpi"><div class="kpi-label">{$t['revenue']}</div><div class="kpi-value">{$revenueText}</div></td>
+  <td class="kpi"><div class="kpi-label">{$t['revenue']}</div><div class="kpi-value">{$revenueText}</div><div class="kpi-sub">{$revenueSub}</div></td>
   <td class="{$receivablesClass}"><div class="kpi-label">{$t['receivables']}</div><div class="kpi-value">{$receivablesText}</div></td>
   <td class="kpi"><div class="kpi-label">{$t['payables']}</div><div class="kpi-value">{$payablesText}</div></td>
   <td class="{$alertsClass}"><div class="kpi-label">{$t['stockAlerts']}</div><div class="kpi-value">{$alerts}</div></td>
@@ -339,6 +355,9 @@ body { font-family: 'Inter', sans-serif; font-size: 11px; color: #0F172A; margin
        padding: 11px 13px; vertical-align: top; }
 .kpi-label { font-size: 8.5px; font-weight: 600; color: #64748B; text-transform: uppercase; letter-spacing: 0.6px; }
 .kpi-value { font-size: 15px; font-weight: bold; margin-top: 6px; color: #0F172A; white-space: nowrap; }
+.kpi-sub { font-size: 8px; color: #64748B; margin-top: 4px; }
+.kpi-sub .up { color: #047857; font-weight: bold; }
+.kpi-sub .down { color: #B91C1C; font-weight: bold; }
 .kpi-warning { background: #FFFBEB; border-color: #FDE68A; }
 .kpi-warning .kpi-label, .kpi-warning .kpi-value { color: #92400E; }
 .kpi-danger { background: #FEF2F2; border-color: #FECACA; }

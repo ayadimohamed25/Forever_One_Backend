@@ -68,12 +68,12 @@ echo "Copilot context\n";
 $ctx = fn(string $role) => (new AiContextRepository())->buildContext($tenant, 'en', $role);
 $cs = $ctx('stock');
 check('stock: no revenue, customers or sales in the context',
-    !str_contains($cs, 'Revenue this month') && !str_contains($cs, 'CUSTOMERS (') && !str_contains($cs, 'RECENT SALES')
+    !str_contains($cs, 'Revenue excluding VAT, last 30 days') && !str_contains($cs, 'CUSTOMERS (') && !str_contains($cs, 'RECENT SALES')
     && str_contains($cs, 'PRODUCTS:') && str_contains($cs, 'RESTRICTION'));
 $cc = $ctx('commercial');
 check('sales: no suppliers, purchases or stock value in the context',
     !str_contains($cc, 'SUPPLIERS:') && !str_contains($cc, 'RECENT PURCHASES') && !str_contains($cc, 'Stock value')
-    && !str_contains($cc, 'Amount owed to suppliers') && str_contains($cc, 'Revenue this month'));
+    && !str_contains($cc, 'Amount owed to suppliers') && str_contains($cc, 'Revenue excluding VAT, last 30 days'));
 check('admin: the full context', str_contains($ctx('admin'), 'SUPPLIERS:') && str_contains($ctx('admin'), 'RECENT SALES'));
 $cancelledNumber = $pdo->query("SELECT number FROM sales WHERE status = 'cancelled' LIMIT 1")->fetchColumn();
 check('the Copilot says revenue is excluding VAT', str_contains($ctx('admin'), 'excluding VAT'));
@@ -173,7 +173,7 @@ if ($rep && $stock) {
     $s2id = $s2['id'];
     $kAfterSale = $kpi();
     check('revenue counts the sale WITHOUT VAT (excl. VAT)',
-        abs(($kAfterSale['revenue_this_month'] - $kBefore['revenue_this_month']) - (float) $s2['subtotal_ht']) < 0.011
+        abs(($kAfterSale['revenue_last_30_days'] - $kBefore['revenue_last_30_days']) - (float) $s2['subtotal_ht']) < 0.011
         && $s2['total'] > $s2['subtotal_ht']);
     check('receivables count it with VAT',
         abs(($kAfterSale['receivables'] - $kBefore['receivables']) - (float) $s2['total']) < 0.011);
@@ -182,7 +182,7 @@ if ($rep && $stock) {
         && abs((float) $s2['total'] - ((float) $s2['subtotal_ht'] + (float) $s2['total_vat'] + 1.0)) < 0.011);
     check('...so receivables include it and revenue excl. VAT does not',
         abs(($kAfterSale['receivables'] - $kBefore['receivables']) - ((float) $s2['subtotal_ht'] + (float) $s2['total_vat'] + 1.0)) < 0.011
-        && abs(($kAfterSale['revenue_this_month'] - $kBefore['revenue_this_month']) - (float) $s2['subtotal_ht']) < 0.011);
+        && abs(($kAfterSale['revenue_last_30_days'] - $kBefore['revenue_last_30_days']) - (float) $s2['subtotal_ht']) < 0.011);
     check('...and the sale balance includes it',
         abs((float) ($call('GET', '/payments/sale-balance?sale_id=' . $s2id, $adminTok)[1]['balance'] ?? -1) - (float) $s2['total']) < 0.011);
 
@@ -210,9 +210,9 @@ if ($rep && $stock) {
     check('...through a visible return movement; the original out movement is still there', $outs === 1 && $rets === 1);
     $kAfterCancel = $kpi();
     check('a cancelled sale leaves revenue, receivables and the sales count',
-        abs($kAfterCancel['revenue_this_month'] - $kBefore['revenue_this_month']) < 0.011
+        abs($kAfterCancel['revenue_last_30_days'] - $kBefore['revenue_last_30_days']) < 0.011
         && abs($kAfterCancel['receivables'] - $kBefore['receivables']) < 0.011
-        && $kAfterCancel['sales_count_this_month'] === $kBefore['sales_count_this_month']);
+        && $kAfterCancel['sales_count_last_30_days'] === $kBefore['sales_count_last_30_days']);
     $audit = $pdo->query("SELECT details FROM audit_logs WHERE action = 'cancel_sale' AND entity_id = " . $pdo->quote($s2id))->fetchColumn();
     check('the reason is in the audit log', $audit && str_contains($audit, 'Client a annulé') && str_contains($audit, $expectedNote));
     check('cancelling twice is refused', $call('POST', '/sales/cancel', $fin, ['id' => $s2id, 'reason' => 'again'])[0] === 409);

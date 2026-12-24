@@ -1,5 +1,7 @@
 <?php
 namespace App\Repositories;
+
+use App\Core\Clock;
 use App\Config\Database;
 
 class DashboardRepository {
@@ -33,10 +35,10 @@ class DashboardRepository {
 
         $kpiPermission = [
             'revenue_total' => 'view_sales',
-            'revenue_this_month' => 'view_sales',
-            'revenue_prev_month' => 'view_sales',
+            'revenue_last_30_days' => 'view_sales',
+            'revenue_previous_30_days' => 'view_sales',
             'revenue_growth_percent' => 'view_sales',
-            'sales_count_this_month' => 'view_sales',
+            'sales_count_last_30_days' => 'view_sales',
             'receivables' => 'view_customers',
             'payables' => 'view_suppliers',
             'stock_value' => 'manage_products',
@@ -74,23 +76,9 @@ class DashboardRepository {
     // ---------- KPIs with period comparison ----------
 
     private function kpis(\PDO $pdo, string $tenantId): array {
-        // Current month
-        $stmt = $pdo->prepare(
-            "SELECT COALESCE(SUM(subtotal_ht), 0) FROM sales
-             WHERE tenant_id = ? AND status <> 'cancelled' AND created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')"
-        );
-        $stmt->execute([$tenantId]);
-        $revenueThisMonth = (float) $stmt->fetchColumn();
-
-        // Previous month, same day range, so the comparison is fair mid-month
-        $stmt = $pdo->prepare(
-            "SELECT COALESCE(SUM(subtotal_ht), 0) FROM sales
-             WHERE tenant_id = ? AND status <> 'cancelled'
-               AND created_at >= DATE_FORMAT(DATE_SUB(NOW(), INTERVAL 1 MONTH), '%Y-%m-01')
-               AND created_at < DATE_SUB(NOW(), INTERVAL 1 MONTH)"
-        );
-        $stmt->execute([$tenantId]);
-        $revenuePrevMonth = (float) $stmt->fetchColumn();
+        // Last 30 days against the 30 days before: the same windows as
+        // Home's 30-day chart, the Copilot and the director report.
+        $revenue = RevenueComparison::compute($pdo, $tenantId);
 
         $stmt = $pdo->prepare("SELECT COALESCE(SUM(subtotal_ht), 0) FROM sales WHERE tenant_id = ? AND status <> 'cancelled'");
         $stmt->execute([$tenantId]);
@@ -136,27 +124,15 @@ class DashboardRepository {
         $stmt->execute([$tenantId]);
         $stockValue = (float) $stmt->fetchColumn();
 
-        // Counts
-        $stmt = $pdo->prepare(
-            "SELECT COUNT(*) FROM sales WHERE tenant_id = ? AND status <> 'cancelled'
-               AND created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')"
-        );
-        $stmt->execute([$tenantId]);
-        $salesCountThisMonth = (int) $stmt->fetchColumn();
-
-        $growth = $revenuePrevMonth > 0
-            ? (($revenueThisMonth - $revenuePrevMonth) / $revenuePrevMonth) * 100
-            : null;
-
         return [
             'revenue_total' => round($revenueTotal, 2),
-            'revenue_this_month' => round($revenueThisMonth, 2),
-            'revenue_prev_month' => round($revenuePrevMonth, 2),
-            'revenue_growth_percent' => $growth !== null ? round($growth, 1) : null,
+            'revenue_last_30_days' => $revenue['revenue'],
+            'revenue_previous_30_days' => $revenue['previous_revenue'],
+            'revenue_growth_percent' => $revenue['growth_percent'] !== null ? round($revenue['growth_percent'], 1) : null,
             'receivables' => round($receivables, 2),
             'payables' => round($payables, 2),
             'stock_value' => round($stockValue, 2),
-            'sales_count_this_month' => $salesCountThisMonth,
+            'sales_count_last_30_days' => $revenue['count'],
             'low_stock_count' => $this->lowStockCount($pdo, $tenantId),
         ];
     }
@@ -185,7 +161,7 @@ class DashboardRepository {
 
     private function salesTrend(\PDO $pdo, string $tenantId, int $days, int $back): array {
         if ($days === 365) {
-            $firstMonth = strtotime(date('Y-m-01') . ' -' . (11 + 12 * $back) . ' months');
+            $firstMonth = strtotime(date('Y-m-01', Clock::now()) . ' -' . (11 + 12 * $back) . ' months');
             $start = date('Y-m-01', $firstMonth);
             $end = date('Y-m-01', strtotime($start . ' +12 months'));
             $stmt = $pdo->prepare(
@@ -209,10 +185,10 @@ class DashboardRepository {
 
         $lastOffset = $days * $back;              // days before today of the window end
         $firstOffset = $lastOffset + $days - 1;   // days before today of the window start
-        $start = date('Y-m-d', strtotime("-$firstOffset days"));
+        $start = Clock::daysAgo($firstOffset);
         // Exclusive end: the day after the window (tomorrow for the current one).
         // sprintf('%+d') keeps the sign explicit; '--1 days' would mean yesterday.
-        $end = date('Y-m-d', strtotime(date('Y-m-d') . ' ' . sprintf('%+d', 1 - $lastOffset) . ' days'));
+        $end = Clock::daysAgo($lastOffset - 1);
         $stmt = $pdo->prepare(
             "SELECT DATE(created_at) AS day, COALESCE(SUM(subtotal_ht), 0) AS revenue
              FROM sales
@@ -228,7 +204,7 @@ class DashboardRepository {
         }
         $trend = [];
         for ($i = $firstOffset; $i >= $lastOffset; $i--) {
-            $day = date('Y-m-d', strtotime("-$i days"));
+            $day = Clock::daysAgo($i);
             $trend[] = ['day' => $day, 'revenue' => round($byDay[$day] ?? 0, 2)];
         }
         return $trend;

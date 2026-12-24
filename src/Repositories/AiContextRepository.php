@@ -83,25 +83,21 @@ class AiContextRepository {
             }
         }
 
-        // Revenue this month vs the same day range last month (same rule as the dashboard).
-        $pdo = \App\Config\Database::connect();
-        $q = function (string $where) use ($pdo, $tenantId): array {
-            $st = $pdo->prepare("SELECT COALESCE(SUM(subtotal_ht),0), COUNT(*) FROM sales WHERE tenant_id = ? AND status <> 'cancelled' AND $where");
-            $st->execute([$tenantId]);
-            $r = $st->fetch(\PDO::FETCH_NUM);
-            return [(float) $r[0], (int) $r[1]];
-        };
-        [$revNow, $cntNow] = $q("created_at >= DATE_FORMAT(NOW(), '%Y-%m-01')");
-        [$revPrev, $cntPrev] = $q("created_at >= DATE_FORMAT(DATE_SUB(NOW(), INTERVAL 1 MONTH), '%Y-%m-01') AND created_at < DATE_SUB(NOW(), INTERVAL 1 MONTH)");
-        $change = $revPrev > 0 ? sprintf('%+.1f%%', ($revNow - $revPrev) / $revPrev * 100) : ($fr ? 'n/a' : 'n/a');
+        // Revenue over the last 30 days against the 30 days before: the same
+        // windows and figures as Home and the director report.
+        $rev = RevenueComparison::compute(\App\Config\Database::connect(), $tenantId);
+        $change = RevenueComparison::formatGrowth($rev['growth_percent']) ?? 'n/a';
 
         $none = $fr ? 'aucun' : 'none';
         $out[] = '';
         $out[] = $fr ? 'SYNTHÈSE :' : 'SUMMARY:';
         if ($seeSales) {
-            $out[] = ($fr ? "- Chiffre d'affaires HT du mois (hors TVA) : " : '- Revenue this month, excluding VAT: ') . $this->dt($revNow)
-                . ($fr ? " ($cntNow ventes ; mois dernier sur la même période : " : " ($cntNow sales; last month same period: ")
-                . $this->dt($revPrev) . ", $cntPrev " . ($fr ? 'ventes ; variation ' : 'sales; change ') . $change . ')';
+            $out[] = ($fr ? "- Chiffre d'affaires HT des 30 derniers jours (hors TVA) : " : '- Revenue excluding VAT, last 30 days: ') . $this->dt($rev['revenue'])
+                . " ({$rev['count']} " . ($fr ? 'ventes ; 30 jours précédents : ' : 'sales; previous 30 days: ')
+                . $this->dt($rev['previous_revenue']) . ", {$rev['previous_count']} " . ($fr ? 'ventes ; variation ' : 'sales; change ') . $change . ')';
+            $out[] = $fr
+                ? "  (Fenêtres glissantes, pas de mois calendaire : du {$rev['from']} au {$rev['to']}, contre du {$rev['previous_from']} au {$rev['previous_to']}. Pour le chiffre d'affaires, donnez ces chiffres, ce sont ceux de l'accueil et du rapport.)"
+                : "  (Rolling windows, not calendar months: {$rev['from']} to {$rev['to']}, against {$rev['previous_from']} to {$rev['previous_to']}. For revenue, give these figures: they are the ones on Home and in the report.)";
         }
         if ($seeCustomers) {
             $out[] = ($fr ? '- Créances clients totales : ' : '- Total customer receivables: ') . $this->dt($receivables);
@@ -253,7 +249,7 @@ class AiContextRepository {
                 '4. Mets en forme en Markdown : paragraphes courts, listes à puces, **gras** pour les chiffres et noms importants.',
                 "5. N'écris JAMAIS de balises entre crochets comme [ALERTE RUPTURE] ou [ALERTE]. Pour signaler un produit, écris son statut en toutes lettres, ex. **Rupture de stock**.",
                 '6. Sois concis et concret.',
-                "7. Si on te demande un résumé, un aperçu ou un bilan de l'activité, commence TOUJOURS par le chiffre d'affaires du mois en cours, le nombre de ventes et l'évolution par rapport au mois dernier. Enchaîne avec la trésorerie (créances et nombre de clients qui doivent, dettes fournisseurs), puis le stock (valeur, produits en rupture, produits sous le seuil).",
+                "7. Si on te demande un résumé, un aperçu ou un bilan de l'activité, commence TOUJOURS par le chiffre d'affaires HT des 30 derniers jours, le nombre de ventes et l'évolution par rapport aux 30 jours précédents (les chiffres de la SYNTHÈSE, jamais un mois calendaire). Enchaîne avec la trésorerie (créances et nombre de clients qui doivent, dettes fournisseurs), puis le stock (valeur, produits en rupture, produits sous le seuil).",
                 "8. Pour toute question sur le stock (ruptures, stock bas, quoi commander), donne pour chaque produit concerné ses jours de couverture et la quantité suggérée à commander, telles qu'elles figurent dans les données.",
             ]);
         }
@@ -266,7 +262,7 @@ class AiContextRepository {
             '4. Format with Markdown: short paragraphs, bullet lists, **bold** for key figures and names.',
             '5. NEVER output square-bracket tags such as [STOCK ALERT] or [ALERT]. To flag a product, write its status in words, e.g. **Out of stock**.',
             '6. Be concise and concrete.',
-            '7. When asked for a summary, an overview or how the business is doing, ALWAYS start with this month\'s revenue, the number of sales and the change versus last month. Then the cash position (receivables and how many customers owe money, payables), then stock (value, products out of stock, products below threshold).',
+            '7. When asked for a summary, an overview or how the business is doing, ALWAYS start with the revenue excl. VAT over the last 30 days, the number of sales and the change versus the previous 30 days (the SUMMARY figures, never a calendar month). Then the cash position (receivables and how many customers owe money, payables), then stock (value, products out of stock, products below threshold).',
             '8. For any stock question (running out, low stock, what to order), give each product concerned its days of coverage and the suggested quantity to order, as they appear in the data.',
         ]);
     }

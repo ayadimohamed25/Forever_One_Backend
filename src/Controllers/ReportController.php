@@ -4,6 +4,7 @@ namespace App\Controllers;
 use App\Config\Database;
 use App\Repositories\DashboardRepository;
 use App\Repositories\PredictionRepository;
+use App\Repositories\RevenueComparison;
 use App\Services\AuditService;
 use App\Services\ReportService;
 
@@ -13,6 +14,23 @@ class ReportController extends BaseController {
         $tenantId = $claims['tenant_id'];
         $locale = self::reportLanguage($_GET);
 
+        $data = self::reportData($tenantId);
+        $pdf = (new ReportService())->generateDirectorReport($data, $locale);
+
+        AuditService::log($tenantId, $claims['user_id'], 'generate_report', 'report', null, ['type' => 'director']);
+
+        $filename = ($locale === 'fr' ? 'rapport-dirigeant-' : 'director-report-') . date('Y-m-d') . '.pdf';
+        header('Content-Type: application/pdf');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        header('Content-Length: ' . strlen($pdf));
+        // Lets anyone check, in the browser's Network tab, which language the
+        // server actually used.
+        header('Content-Language: ' . $locale);
+        echo $pdf;
+    }
+
+    /// Everything the director report shows, for one company.
+    public static function reportData(string $tenantId): array {
         $pdo = Database::connect();
         $stmt = $pdo->prepare('SELECT name FROM tenants WHERE id = ?');
         $stmt->execute([$tenantId]);
@@ -31,9 +49,10 @@ class ReportController extends BaseController {
         $stmt->execute([$tenantId]);
         $recentSales = $stmt->fetchAll(\PDO::FETCH_ASSOC);
 
-        $data = [
+        return [
             'company_name' => $companyName,
-            'revenue' => (float) $kpis['revenue_total'],
+            // Last 30 days vs the 30 days before, as on Home and in the Copilot.
+            'revenue' => RevenueComparison::compute($pdo, $tenantId),
             'receivables' => (float) $kpis['receivables'],
             'payables' => (float) $kpis['payables'],
             'low_stock_count' => (int) $kpis['low_stock_count'],
@@ -41,19 +60,6 @@ class ReportController extends BaseController {
             'customer_scores' => $predictions->customerScoring($tenantId),
             'recent_sales' => $recentSales,
         ];
-
-        $pdf = (new ReportService())->generateDirectorReport($data, $locale);
-
-        AuditService::log($tenantId, $claims['user_id'], 'generate_report', 'report', null, ['type' => 'director']);
-
-        $filename = ($locale === 'fr' ? 'rapport-dirigeant-' : 'director-report-') . date('Y-m-d') . '.pdf';
-        header('Content-Type: application/pdf');
-        header('Content-Disposition: attachment; filename="' . $filename . '"');
-        header('Content-Length: ' . strlen($pdf));
-        // Lets anyone check, in the browser's Network tab, which language the
-        // server actually used.
-        header('Content-Language: ' . $locale);
-        echo $pdf;
     }
 
     /// The report language is the one selected IN THE APP, sent explicitly
