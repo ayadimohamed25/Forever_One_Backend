@@ -361,6 +361,23 @@ if ($rep && $stock) {
     [, $draft] = $call('POST', '/purchases', $stock, $purchase + ['status' => 'draft']);
     check('a draft purchase (no stock moved yet) can still be edited',
         $call('POST', '/purchases/update', $stock, $more + ['id' => $draft['id']])[0] === 200 && $inMoves($draft['id']) === 0);
+
+    // v1.4.5: found on the Pixel 9 as the sales rep. manage_payments let him read
+    // and pay a supplier's purchase through the API, though the app hides it.
+    echo "Purchase payments (v1.4.5)\n";
+    $payCount = fn() => (int) $pdo->query('SELECT COUNT(*) FROM payments WHERE purchase_id = ' . $pdo->quote($draft['id']))->fetchColumn();
+    $paysBefore = $payCount();
+    check('sales rep cannot see what a purchase still owes',
+        $call('GET', '/payments/purchase-balance?purchase_id=' . $draft['id'], $rep)[0] === 403);
+    check('...nor pay a supplier',
+        $call('POST', '/payments', $rep, ['purchase_id' => $draft['id'], 'amount' => 1, 'method' => 'cash'])[0] === 403
+        && $payCount() === $paysBefore);
+    check('stock manager cannot pay a supplier either',
+        $call('POST', '/payments', $stock, ['purchase_id' => $draft['id'], 'amount' => 1, 'method' => 'cash'])[0] === 403
+        && $call('GET', '/payments/purchase-balance?purchase_id=' . $draft['id'], $stock)[0] === 403);
+    [$code, $bal] = $call('GET', '/payments/purchase-balance?purchase_id=' . $draft['id'], $fin);
+    check('finance still reads the purchase balance', $code === 200 && isset($bal['balance']));
+    check('sales rep still reads a sale balance', $call('GET', '/payments/sale-balance?sale_id=' . $s2id, $rep)[0] === 200);
     check('Correct a purchase: finance cancels it, a new one takes the next BC number',
         $call('POST', '/purchases/cancel', $fin, ['id' => $pr['id'], 'reason' => 'Mauvaise quantité'])[0] === 200
         && ($call('POST', '/purchases', $fin, $more)[1]['number'] ?? '') === sprintf('BC-%s-%04d', $year,

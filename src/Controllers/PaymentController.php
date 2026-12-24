@@ -20,6 +20,10 @@ class PaymentController extends BaseController {
             return;
         }
 
+        // A payment also needs the right to see what it pays: a sales rep
+        // records customer payments but never pays a supplier (v1.4.5).
+        $this->authorize(!empty($data['sale_id']) ? 'view_sales' : 'view_purchases');
+
         // Nothing is paid against a cancelled sale or purchase.
         $table = !empty($data['sale_id']) ? 'sales' : 'purchases';
         $target = $data['sale_id'] ?? $data['purchase_id'];
@@ -46,6 +50,7 @@ class PaymentController extends BaseController {
     public function saleBalance(): void {
         header('Content-Type: application/json');
         $claims = $this->authorize('manage_payments');
+        $this->authorize('view_sales');
         $saleId = $_GET['sale_id'] ?? '';
         echo json_encode((new PaymentRepository())->getSaleBalance($claims['tenant_id'], $saleId));
     }
@@ -53,6 +58,8 @@ class PaymentController extends BaseController {
     public function purchaseBalance(): void {
         header('Content-Type: application/json');
         $claims = $this->authorize('manage_payments');
+        // What is owed to a supplier is purchase data (v1.4.5).
+        $this->authorize('view_purchases');
         $purchaseId = $_GET['purchase_id'] ?? '';
         echo json_encode((new PaymentRepository())->getPurchaseBalance($claims['tenant_id'], $purchaseId));
     }
