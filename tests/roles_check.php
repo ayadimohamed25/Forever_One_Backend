@@ -210,6 +210,77 @@ if ($rep && $stock) {
     $call('POST', '/payments', $rep, ['sale_id' => $s3['id'], 'amount' => 0.5, 'method' => 'cash']);
     check('a sale with a payment cannot be cancelled', $call('POST', '/sales/cancel', $fin, ['id' => $s3['id'], 'reason' => 'oups'])[1]['error'] === 'SALE_HAS_PAYMENTS');
 
+    // ── A confirmed sale is locked; Correct = cancel + a new invoice ──
+    echo "Locked sales and Correct\n";
+    $raw = function (string $path, ?string $token) use ($base): array {
+        $ctx = stream_context_create(['http' => ['method' => 'GET', 'ignore_errors' => true, 'timeout' => 30,
+            'header' => $token ? "Authorization: Bearer $token\r\n" : '']]);
+        $body = @file_get_contents($base . $path, false, $ctx);
+        preg_match('#HTTP/\S+ (\d+)#', $http_response_header[0] ?? '', $c);
+        $type = '';
+        foreach ($http_response_header ?? [] as $h) if (stripos($h, 'Content-Type:') === 0) $type = trim(substr($h, 13));
+        return [(int) ($c[1] ?? 0), (string) $body, $type];
+    };
+    $moves = fn($sid) => $pdo->query("SELECT product_id, quantity, type FROM stock_movements WHERE note = " . $pdo->quote("Sale $sid") . " ORDER BY id")->fetchAll(PDO::FETCH_ASSOC);
+    $stockStart = $stockOf($product['id']);
+    [, $s4] = $call('POST', '/sales', $rep, $sale);
+    $s4id = $s4['id'];
+    $movesBefore = $moves($s4id);
+    $linesBefore = $pdo->query("SELECT product_id, quantity, unit_price FROM sale_lines WHERE sale_id = " . $pdo->quote($s4id))->fetchAll(PDO::FETCH_ASSOC);
+    $changed = $sale;
+    $changed['lines'][0]['quantity'] = 3;
+    $changed['lines'][0]['unit_price'] = 0.1;
+    [$code, $res] = $call('POST', '/sales/update', $rep, $changed + ['id' => $s4id]);
+    check('sales rep cannot edit a confirmed sale (quantity or price)', $code === 409 && ($res['error'] ?? '') === 'SALE_LOCKED');
+    check('...nor can the admin', $call('POST', '/sales/update', $adminTok, $changed + ['id' => $s4id])[1]['error'] === 'SALE_LOCKED');
+    $otherCustomer = $call('GET', '/customers', $rep)[1][1]['id'] ?? $customer;
+    check('...nor change its customer', $call('POST', '/sales/update', $rep, ['customer_id' => $otherCustomer] + $sale + ['id' => $s4id])[0] === 409);
+    $linesAfter = $pdo->query("SELECT product_id, quantity, unit_price FROM sale_lines WHERE sale_id = " . $pdo->quote($s4id))->fetchAll(PDO::FETCH_ASSOC);
+    $row4 = $call('GET', '/sales/show?id=' . $s4id, $rep)[1]['sale'];
+    check('...the lines, total, customer and stock movements are unchanged',
+        $linesAfter == $linesBefore && $moves($s4id) == $movesBefore
+        && abs((float) $row4['total'] - (float) $s4['total']) < 0.011 && $row4['customer_id'] === $customer
+        && $stockOf($product['id']) === $stockStart - 1);
+    [$code] = $call('POST', '/sales/notes', $rep, ['id' => $s4id, 'notes' => 'Livrer le matin']);
+    $row4 = $call('GET', '/sales/show?id=' . $s4id, $rep)[1]['sale'];
+    check('the notes stay editable (sales rep)', $code === 200 && $row4['notes'] === 'Livrer le matin' && $moves($s4id) == $movesBefore);
+    check('stock manager cannot touch sale notes', $call('POST', '/sales/notes', $stock, ['id' => $s4id, 'notes' => 'x'])[0] === 403);
+    check('the notes of a cancelled sale are closed', $call('POST', '/sales/notes', $adminTok, ['id' => $s2id, 'notes' => 'x'])[0] === 409);
+
+    check('sales rep cannot Correct (it starts with a cancel)', $call('POST', '/sales/cancel', $rep, ['id' => $s4id, 'reason' => 'Mauvaise quantité'])[0] === 403);
+    $facBefore = (int) $pdo->query("SELECT COUNT(*) FROM sales WHERE number LIKE 'FAC-$year-%'")->fetchColumn();
+    [$code, $corr] = $call('POST', '/sales/cancel', $adminTok, ['id' => $s4id, 'reason' => 'Mauvaise quantité']);
+    check('admin can Correct: the sale is cancelled with a credit note', $code === 200 && ($corr['credit_note_number'] ?? '') === sprintf('AV-%s-0003', $year));
+    check('...the stock is back', $stockOf($product['id']) === $stockStart);
+    $fixed = $sale;
+    $fixed['lines'][0]['quantity'] = 2;
+    $fixed['notes'] = 'Corrige ' . $s4['number'];
+    [$code, $s5] = $call('POST', '/sales', $adminTok, $fixed);
+    check('...and the corrected sale takes the next FAC number', $code === 201 && $s5['number'] === sprintf('FAC-%s-%04d', $year, $facBefore + 1));
+    check('...with the corrected quantity out of stock', $stockOf($product['id']) === $stockStart - 2);
+    $numbers = $pdo->query("SELECT CAST(SUBSTRING(number, 10) AS UNSIGNED) FROM sales WHERE number LIKE 'FAC-$year-%' ORDER BY 1")->fetchAll(PDO::FETCH_COLUMN);
+    $credits = $pdo->query("SELECT CAST(SUBSTRING(credit_note_number, 9) AS UNSIGNED) FROM sales WHERE credit_note_number IS NOT NULL ORDER BY 1")->fetchAll(PDO::FETCH_COLUMN);
+    check('invoice and credit note numbers stay gap-free after a Correct',
+        $numbers === range(1, count($numbers)) && $credits === range(1, count($credits)));
+    $finTok = $fin;
+    [$code] = $call('POST', '/sales/cancel', $finTok, ['id' => $s5['id'], 'reason' => 'Test finance']);
+    check('finance can Correct too', $code === 200);
+
+    echo "Credit note PDF\n";
+    [$code, $body, $type] = $raw('/sales/credit-note?id=' . $s4id . '&lang=fr', $rep);
+    check('the cancelled sale has a credit note PDF', $code === 200 && str_starts_with($body, '%PDF') && str_contains($type, 'application/pdf'));
+    $html = (new App\Services\CreditNoteService())->html(
+        (new App\Repositories\SaleRepository())->creditNoteData($tenant, $s4id),
+        (new App\Repositories\SaleRepository())->lines($s4id), ['title' => 'Avoir', 'issuedOn' => '', 'cancels' => '', 'invoiceDate' => '',
+        'customer' => '', 'taxId' => '', 'reason' => '', 'cancelledBy' => '', 'lines' => '', 'product' => '', 'qty' => '',
+        'unitPrice' => '', 'vat' => '', 'totalHt' => '', 'subtotal' => '', 'vatTotal' => '', 'credited' => '',
+        'stockNote' => '%s', 'footer' => '%s %s']);
+    check('...showing the AV number, the original FAC number, the reason and the amounts',
+        str_contains($html, $corr['credit_note_number']) && str_contains($html, $s4['number'])
+        && str_contains($html, 'Mauvaise quantité') && str_contains($html, number_format((float) $s4['total'], 2, '.', "\u{00A0}")));
+    check('a confirmed sale has no credit note', $raw('/sales/credit-note?id=' . $s3['id'], $adminTok)[0] === 409);
+    check('stock manager cannot download a credit note', $raw('/sales/credit-note?id=' . $s4id, $stock)[0] === 403);
+
     // ── Purchases: the same, without a credit note ──
     echo "Cancelling a purchase\n";
     $supplier = $call('GET', '/suppliers', $adminTok)[1][0]['id'];
@@ -233,6 +304,23 @@ if ($rep && $stock) {
         $call('POST', '/purchases/receive', $stock, ['id' => $pu['id']])[0] === 409
         && $call('POST', '/purchases/cancel', $fin, ['id' => $pu['id'], 'reason' => 'again'])[0] === 409);
     $payablesCancelled = $kpi()['payables'];
+
+    echo "Locked purchases\n";
+    [, $pr] = $call('POST', '/purchases', $stock, $purchase);   // received
+    $inMoves = fn($pid) => (int) $pdo->query("SELECT COALESCE(SUM(quantity), 0) FROM stock_movements WHERE type = 'in' AND note = " . $pdo->quote("Purchase $pid"))->fetchColumn();
+    $more = $purchase;
+    $more['lines'][0]['quantity'] = 50;
+    [$code, $res] = $call('POST', '/purchases/update', $stock, $more + ['id' => $pr['id']]);
+    check('a received purchase cannot be edited', $code === 409 && ($res['error'] ?? '') === 'PURCHASE_LOCKED' && $inMoves($pr['id']) === 10);
+    check('...its notes can', $call('POST', '/purchases/notes', $stock, ['id' => $pr['id'], 'notes' => 'Livré par Ali'])[0] === 200
+        && ($call('GET', '/purchases/show?id=' . $pr['id'], $stock)[1]['purchase']['notes'] ?? '') === 'Livré par Ali');
+    [, $draft] = $call('POST', '/purchases', $stock, $purchase + ['status' => 'draft']);
+    check('a draft purchase (no stock moved yet) can still be edited',
+        $call('POST', '/purchases/update', $stock, $more + ['id' => $draft['id']])[0] === 200 && $inMoves($draft['id']) === 0);
+    check('Correct a purchase: finance cancels it, a new one takes the next BC number',
+        $call('POST', '/purchases/cancel', $fin, ['id' => $pr['id'], 'reason' => 'Mauvaise quantité'])[0] === 200
+        && ($call('POST', '/purchases', $fin, $more)[1]['number'] ?? '') === sprintf('BC-%s-%04d', $year,
+            (int) $pdo->query("SELECT COUNT(*) FROM purchases WHERE number LIKE 'BC-$year-%'")->fetchColumn()));
     check('...and it is out of the payables', $payablesCancelled <= $kBefore['payables'] + 0.011);
 }
 

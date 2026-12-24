@@ -63,6 +63,29 @@ class SaleRepository {
         return (int) $stmt->fetchColumn() > 0;
     }
 
+    public function updateNotes(string $tenantId, string $id, ?string $notes): void {
+        Database::connect()
+            ->prepare('UPDATE sales SET notes = ? WHERE id = ? AND tenant_id = ?')
+            ->execute([$notes, $id, $tenantId]);
+    }
+
+    /// What the credit note PDF prints: the sale, its customer, the company
+    /// and who cancelled it.
+    public function creditNoteData(string $tenantId, string $id): array {
+        $stmt = Database::connect()->prepare(
+            'SELECT s.*, c.name AS customer_name, c.address AS customer_address,
+                    c.tax_id AS customer_tax_id, t.name AS company_name,
+                    u.full_name AS cancelled_by_name
+             FROM sales s
+             JOIN customers c ON c.id = s.customer_id
+             JOIN tenants t ON t.id = s.tenant_id
+             LEFT JOIN users u ON u.id = s.cancelled_by
+             WHERE s.tenant_id = ? AND s.id = ?'
+        );
+        $stmt->execute([$tenantId, $id]);
+        return $stmt->fetch(\PDO::FETCH_ASSOC) ?: [];
+    }
+
     public function create(string $tenantId, array $data): array {
         $pdo = Database::connect();
         $pdo->beginTransaction();
@@ -114,9 +137,9 @@ class SaleRepository {
                 $saleId, $tenantId, $data['customer_id'], $data['warehouse_id'], $number,
                 $data['reference'] ?? null,
                 $dueDate,
-                round($subtotalHt, 3),
-                round($totalVat, 3),
-                round($total, 3),
+                round($subtotalHt, 2),
+                round($totalVat, 2),
+                round($total, 2),
                 $data['status'] ?? 'confirmed',
                 $data['notes'] ?? null,
             ]);
@@ -146,12 +169,14 @@ class SaleRepository {
 
             $pdo->commit();
 
+            // The amounts as stored (decimal(10,2)), so the "created" message
+            // and the list show the same total.
             return [
                 'id' => $saleId,
                 'number' => $number,
-                'subtotal_ht' => round($subtotalHt, 3),
-                'total_vat' => round($totalVat, 3),
-                'total' => round($total, 3),
+                'subtotal_ht' => round($subtotalHt, 2),
+                'total_vat' => round($totalVat, 2),
+                'total' => round($total, 2),
                 'due_date' => $dueDate,
                 'lines' => $lines,
             ];

@@ -2,6 +2,7 @@
 namespace App\Controllers;
 use App\Repositories\SaleRepository;
 use App\Services\AuditService;
+use App\Services\CreditNoteService;
 
 class SaleController extends BaseController {
     public function index(): void {
@@ -87,6 +88,16 @@ class SaleController extends BaseController {
             return;
         }
 
+        // A confirmed invoice is locked: changing its lines, prices, customer,
+        // warehouse or dates would rewrite its stock movements. Only the notes
+        // change (POST /sales/notes); a mistake is fixed by Correct (cancel
+        // with a credit note, then a new invoice).
+        if (($sale['status'] ?? '') === 'confirmed') {
+            http_response_code(409);
+            echo json_encode(['error' => 'SALE_LOCKED']);
+            return;
+        }
+
         // Editing a sale that has payments would desynchronise the balance.
         if ($repo->hasPayments($data['id'])) {
             http_response_code(409);
@@ -102,6 +113,72 @@ class SaleController extends BaseController {
             http_response_code(500);
             echo json_encode(['error' => 'SAVE_FAILED']);
         }
+    }
+
+    /// The only change a confirmed sale accepts: its internal notes. They are
+    /// not on the invoice's amounts and move no stock.
+    public function notes(): void {
+        header('Content-Type: application/json');
+        $claims = $this->authorize('manage_sales');
+        $data = $this->getJsonBody();
+
+        if (empty($data['id'])) {
+            http_response_code(422);
+            echo json_encode(['error' => 'MISSING_FIELDS']);
+            return;
+        }
+
+        $repo = new SaleRepository();
+        $sale = $repo->findById($claims['tenant_id'], $data['id']);
+        if (!$sale) {
+            http_response_code(404);
+            echo json_encode(['error' => 'NOT_FOUND']);
+            return;
+        }
+        if (($sale['status'] ?? '') === 'cancelled') {
+            http_response_code(409);
+            echo json_encode(['error' => 'SALE_CANCELLED']);
+            return;
+        }
+
+        $notes = trim((string) ($data['notes'] ?? ''));
+        $repo->updateNotes($claims['tenant_id'], $data['id'], $notes === '' ? null : $notes);
+        AuditService::log($claims['tenant_id'], $claims['user_id'], 'update_sale_notes', 'sale', $data['id']);
+        echo json_encode(['status' => 'updated']);
+    }
+
+    /// The credit note of a cancelled sale, as a PDF (AV-YYYY-NNNN).
+    public function creditNote(): void {
+        $claims = $this->authorize('view_sales');
+        $locale = ReportController::reportLanguage($_GET);
+        $repo = new SaleRepository();
+        $sale = $repo->findById($claims['tenant_id'], (string) ($_GET['id'] ?? ''));
+
+        if (!$sale) {
+            header('Content-Type: application/json');
+            http_response_code(404);
+            echo json_encode(['error' => 'NOT_FOUND']);
+            return;
+        }
+        if (($sale['status'] ?? '') !== 'cancelled' || empty($sale['credit_note_number'])) {
+            header('Content-Type: application/json');
+            http_response_code(409);
+            echo json_encode(['error' => 'NOT_CANCELLED']);
+            return;
+        }
+
+        $pdf = (new CreditNoteService())->render(
+            $repo->creditNoteData($claims['tenant_id'], $sale['id']),
+            $repo->lines($sale['id']),
+            $locale,
+        );
+
+        $filename = $sale['credit_note_number'] . '.pdf';
+        header('Content-Type: application/pdf');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        header('Content-Length: ' . strlen($pdf));
+        header('Content-Language: ' . $locale);
+        echo $pdf;
     }
 
     /// Cancel a confirmed sale (admin and finance only). There is no delete:

@@ -57,6 +57,16 @@ class PurchaseController extends BaseController {
             return;
         }
 
+        // A received purchase is locked: changing it would rewrite the stock
+        // movements it brought in. Only the notes change (POST
+        // /purchases/notes); a mistake is fixed by Correct (cancel, then a
+        // new purchase).
+        if (($purchase['status'] ?? '') === 'received') {
+            http_response_code(409);
+            echo json_encode(['error' => 'PURCHASE_LOCKED']);
+            return;
+        }
+
         if ($repo->hasPayments($data['id'])) {
             http_response_code(409);
             echo json_encode(['error' => 'PURCHASE_HAS_PAYMENTS']);
@@ -71,6 +81,37 @@ class PurchaseController extends BaseController {
             http_response_code(500);
             echo json_encode(['error' => 'SAVE_FAILED']);
         }
+    }
+
+    /// The only change a received purchase accepts: its notes.
+    public function notes(): void {
+        header('Content-Type: application/json');
+        $claims = $this->authorize('manage_purchases');
+        $data = $this->getJsonBody();
+
+        if (empty($data['id'])) {
+            http_response_code(422);
+            echo json_encode(['error' => 'MISSING_FIELDS']);
+            return;
+        }
+
+        $repo = new PurchaseRepository();
+        $purchase = $repo->findById($claims['tenant_id'], $data['id']);
+        if (!$purchase) {
+            http_response_code(404);
+            echo json_encode(['error' => 'NOT_FOUND']);
+            return;
+        }
+        if (($purchase['status'] ?? '') === 'cancelled') {
+            http_response_code(409);
+            echo json_encode(['error' => 'PURCHASE_CANCELLED']);
+            return;
+        }
+
+        $notes = trim((string) ($data['notes'] ?? ''));
+        $repo->updateNotes($claims['tenant_id'], $data['id'], $notes === '' ? null : $notes);
+        AuditService::log($claims['tenant_id'], $claims['user_id'], 'update_purchase_notes', 'purchase', $data['id']);
+        echo json_encode(['status' => 'updated']);
     }
 
     /// Cancel a purchase (admin and finance only). There is no delete.

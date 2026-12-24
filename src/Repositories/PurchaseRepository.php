@@ -211,6 +211,12 @@ class PurchaseRepository {
         return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
+    public function updateNotes(string $tenantId, string $id, ?string $notes): void {
+        Database::connect()
+            ->prepare('UPDATE purchases SET notes = ? WHERE id = ? AND tenant_id = ?')
+            ->execute([$notes, $id, $tenantId]);
+    }
+
     public function hasPayments(string $purchaseId): bool {
         $pdo = Database::connect();
         $stmt = $pdo->prepare('SELECT COUNT(*) FROM payments WHERE purchase_id = ?');

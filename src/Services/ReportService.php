@@ -309,7 +309,7 @@ HTML;
         return htmlspecialchars($value ?? '', ENT_QUOTES, 'UTF-8');
     }
 
-    private function css(): string {
+    public static function css(): string {
         // The app's design (Stitch "Forever One Mobile"): Inter, navy
         // #0F294A brand, slate text, white cards with 1px #E2E8F0 borders on
         // a #F8FAFC canvas, status pills with dark text on a soft tint and a

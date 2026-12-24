@@ -67,10 +67,13 @@ $router->post("$base/purchases/receive", [App\Controllers\PurchaseController::cl
 $router->get("$base/sales/show", [App\Controllers\SaleController::class, 'show']);
 $router->post("$base/sales/update", [App\Controllers\SaleController::class, 'update']);
 $router->post("$base/sales/cancel", [App\Controllers\SaleController::class, 'cancel']);
+$router->post("$base/sales/notes", [App\Controllers\SaleController::class, 'notes']);
+$router->get("$base/sales/credit-note", [App\Controllers\SaleController::class, 'creditNote']);
 
 $router->get("$base/purchases/show", [App\Controllers\PurchaseController::class, 'show']);
 $router->post("$base/purchases/update", [App\Controllers\PurchaseController::class, 'update']);
 $router->post("$base/purchases/cancel", [App\Controllers\PurchaseController::class, 'cancel']);
+$router->post("$base/purchases/notes", [App\Controllers\PurchaseController::class, 'notes']);
 
 $router->post("$base/warehouses", [App\Controllers\WarehouseController::class, 'store']);
 $router->post("$base/warehouses/update", [App\Controllers\WarehouseController::class, 'update']);
